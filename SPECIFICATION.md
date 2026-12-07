@@ -285,7 +285,7 @@ The main part is found through the package's `officeDocument` relationship (tran
 | `application/vnd.ms-excel.sheet.binary.macroEnabled.main` | `:xlsb` refusal |
 | `application/vnd.ms-excel.addin.macroEnabled.main+xml` and anything else | `:not_a_spreadsheet` refusal |
 
-Workbooks: strict (raise) on a damaged or truncated ZIP, a missing workbook part, XML that is not well-formed in a part that is read, an unsafe construct (section 8), a duplicate cell or a row out of order (section 6.3), or a crossed limit. Lenient (keep reading) on unknown elements and attributes, a missing shared-string or styles part (cells that refer to them raise `InvalidFileError` only if they are read), cells out of column order within a row (they are sorted), and a missing `r` attribute.
+Workbooks: strict (raise) on a damaged or truncated ZIP, a missing workbook part, XML that is not well-formed in a part that is read, an unsafe construct (section 8), a duplicate cell or a row out of order (section 6.3), or a crossed limit. Lenient (keep reading) on unknown elements and attributes, a missing shared-string or styles part (cells that refer to them raise `InvalidFileError` with their reference only if they are read, as does a cell that refers to a shared string or style the part does not have), a worksheet part that is missing (the sheet is listed, and `each_row` on it raises `InvalidFileError`), cells out of column order within a row (they are sorted), and a missing `r` attribute.
 
 ## 8. Security
 
@@ -299,7 +299,7 @@ Files come from users and third parties. The reader must:
 - Raise `UnsafeContentError` on a DTD in any part read, found in the raw bytes before libxml2 sees them, in UTF-8 and UTF-16 parts alike. SpreadsheetML never needs one. Entities are never replaced.
 - Enforce `Limits` while reading:
   - `max_bytes` (default 100 MB): bytes read from the source; a seekable source of a larger size is refused before reading.
-  - `max_entries` (default 10,000): entries in the ZIP directory, from the end-of-central-directory record before the directory is read; also the relationships of one `.rels` part, and the `Default` and `Override` entries of `[Content_Types].xml`, kept while they are read.
+  - `max_entries` (default 10,000): entries in the ZIP directory, from the end-of-central-directory record before the directory is read; also the relationships of one `.rels` part, and the `Default` and `Override` entries of `[Content_Types].xml`, kept while they are read. A workbook lists at most `max_entries` sheets; a styles part with more than 65,536 cell formats or number formats (Excel allows 64,000) is invalid.
   - `max_part_bytes` (default 512 MB): bytes inflated from one part, counted as they are produced.
   - `max_total_bytes` (default 1 GB): bytes inflated in one pass over a workbook, all parts together (a second pass, such as `merged_ranges`, counts on its own).
   - `max_compression_ratio` (default 1,000): bytes inflated from a part so far, divided by the part's compressed size from the central directory (at least 1), checked as it inflates once the part is over 1 MB.

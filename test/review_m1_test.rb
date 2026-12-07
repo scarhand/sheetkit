@@ -125,11 +125,4 @@ class ReviewM1Test < Minitest::Test
 
     assert_equal :xlsx, SheetKit::Reader.new(io(WorkbookParts.zip(parts))).format
   end
-
-  def test_the_m2_placeholder_is_a_sheetkit_error
-    reader = SheetKit::Reader.new(io(WorkbookParts.zip(WorkbookParts.parts)))
-
-    error = assert_raises(StandardError) { reader.sheets }
-    assert_kind_of SheetKit::Error, error
-  end
 end

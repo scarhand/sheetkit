@@ -101,11 +101,10 @@ class DetectionTest < Minitest::Test
     assert_raises(SheetKit::InvalidFileError) { format_of(WorkbookParts.zip(parts)) }
   end
 
-  def test_workbook_sheets_arrive_in_m2
+  def test_a_workbook_lists_its_sheets
     reader = SheetKit::Reader.new(io(WorkbookParts.zip(WorkbookParts.parts)))
 
-    error = assert_raises(SheetKit::Error) { reader.sheets }
-    assert_instance_of SheetKit::Error, error
+    assert_equal %w[Log], reader.sheets.map(&:name)
   end
 
   def test_a_forward_only_workbook_is_copied_and_recognised

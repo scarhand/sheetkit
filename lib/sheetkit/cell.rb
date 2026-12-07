@@ -6,14 +6,21 @@ module SheetKit
   # kind is :string, :number, :boolean, :date, :time, :date_time, :error or
   # :empty. value is typed, raw_value the text the file stores; both are nil
   # when there is none.
+  #
+  # formula_type is :normal, :shared, :array or :data_table for a cell that
+  # belongs to a formula; formula is the text the cell itself stores.
   class Cell
     KINDS = %i[string number boolean date time date_time error empty].freeze
+    FORMULA_TYPES = %i[normal shared array data_table].freeze
 
-    attr_reader :row, :column, :kind, :value, :raw_value, :number_format, :formula, :shared_formula_index
+    attr_reader :row, :column, :kind, :value, :raw_value, :number_format, :formula, :formula_type,
+                :shared_formula_index, :shared_formula, :shared_formula_master, :array_formula_range
 
     def initialize(row:, column:, kind:, value: nil, raw_value: nil, number_format: nil, formula: nil,
-                   formula_flag: !formula.nil?, cached: !raw_value.nil?, elapsed: false, shared_formula_index: nil)
+                   formula_type: formula.nil? ? nil : :normal, shared_formula_index: nil, shared_formula: nil,
+                   shared_formula_master: nil, array_formula_range: nil, cached: !raw_value.nil?, elapsed: false)
       raise ArgumentError, "unknown kind #{kind.inspect}" unless KINDS.include?(kind)
+      raise ArgumentError, "unknown formula type #{formula_type.inspect}" unless formula_type.nil? || FORMULA_TYPES.include?(formula_type)
 
       @row = row
       @column = column
@@ -22,10 +29,13 @@ module SheetKit
       @raw_value = raw_value
       @number_format = number_format
       @formula = formula
-      @formula_flag = formula_flag
+      @formula_type = formula_type
+      @shared_formula_index = shared_formula_index
+      @shared_formula = shared_formula
+      @shared_formula_master = shared_formula_master
+      @array_formula_range = array_formula_range
       @cached = cached
       @elapsed = elapsed
-      @shared_formula_index = shared_formula_index
       freeze
     end
 
@@ -38,7 +48,7 @@ module SheetKit
     end
 
     def formula?
-      @formula_flag
+      !formula_type.nil?
     end
 
     def cached?
@@ -58,12 +68,14 @@ module SheetKit
     end
 
     # Canonical text (SPECIFICATION.md, section 6.5). Number formats arrive
-    # in milestone M3; until then a value is shown as stored.
+    # in milestone M3; until then a number is shown as stored.
     def to_s
       case kind
       when :empty then ""
       when :string, :error then value
       when :boolean then value ? "TRUE" : "FALSE"
+      when :date then value.iso8601
+      when :date_time then value.to_s
       else raw_value.to_s
       end
     end

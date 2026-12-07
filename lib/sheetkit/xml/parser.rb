@@ -15,6 +15,17 @@ module SheetKit
     # and the time to #max_seconds, through the pass's Clock.
     # Errors give the line and column in the part. Internal API.
     module Parser
+      # Carries an exception raised by the caller's block out of the parser
+      # unchanged: it is the caller's, not a problem with the file.
+      class Passthrough < Exception # rubocop:disable Lint/InheritException
+        attr_reader :original
+
+        def initialize(original)
+          @original = original
+          super("passthrough")
+        end
+      end
+
       module_function
 
       def parse(io, handler, part:, source_label:, limits: Limits::DEFAULT, clock: nil)
@@ -28,6 +39,8 @@ module SheetKit
         raise guard.error if guard.error
 
         handler
+      rescue Passthrough => e
+        raise e.original
       rescue Error
         # A refusal while reading ends the input early, which libxml2 then
         # reports as malformed XML: the refusal is the cause.

@@ -4,6 +4,7 @@ require "minitest/autorun"
 require "stringio"
 require "sheetkit"
 require_relative "support/zip_builder"
+require_relative "support/workbook_builder"
 
 module SheetKitTestHelpers
   def rows_of(source, **options)

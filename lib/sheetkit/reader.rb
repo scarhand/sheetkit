@@ -18,8 +18,9 @@ module SheetKit
   # limits: a SheetKit::Limits, or a Hash of its keywords. Limits::DEFAULT
   # unless given; Limits.none switches them off.
   #
-  # Workbooks are recognised and checked in this milestone (M1); their sheets
-  # and rows arrive in M2.
+  # Each of format, sheets and each_row reads the source in a pass of its
+  # own. A workbook's sheet list is read once and kept; its shared strings
+  # and styles are read by each pass over a sheet.
   class Reader
     FORMATS = %i[xlsx xlsm csv tsv].freeze
     TEXT_FORMATS = %i[csv tsv].freeze
@@ -52,7 +53,11 @@ module SheetKit
     def sheets
       return [Sheet.new(name: source_label, index: 0)] if text?
 
-      workbook_pending
+      @sheets ||= workbook.sheets.each_with_index.map do |entry, index|
+        Sheet.new(name: entry.name, index: index, state: entry.state,
+                  merged_ranges: -> { sheet_metadata(index).merged_ranges },
+                  hidden_columns: -> { sheet_metadata(index).hidden_columns })
+      end.freeze
     end
 
     # Streams the rows of a sheet, given as a Sheet, its index or its name.
@@ -60,8 +65,10 @@ module SheetKit
     def each_row(sheet = 0, &block)
       return enum_for(__method__, sheet) unless block
 
-      find_sheet(sheet)
+      found = find_sheet(sheet)
       clock = Clock.new(@limits.max_seconds)
+      return each_workbook_row(found, clock, &block) unless text?
+
       @source.open(limits: @limits) do |stream|
         table = Text::Table.new(stream, format: format, options: @csv, limits: @limits, clock: clock,
                                         source_label: source_label)
@@ -80,6 +87,51 @@ module SheetKit
 
     def text?
       TEXT_FORMATS.include?(format)
+    end
+
+    def each_workbook_row(sheet, clock, &block)
+      emit = ->(row) { clock.outside { block.call(row) } }
+      with_worksheet(sheet.index, clock) { |worksheet| worksheet.each_row(&emit) }
+      nil
+    end
+
+    def sheet_metadata(index)
+      @sheet_metadata ||= {}
+      @sheet_metadata[index] ||= with_worksheet(index, Clock.new(@limits.max_seconds), styles: false, &:metadata)
+    end
+
+    # The workbook's sheets, date system and parts, read once.
+    def workbook
+      @workbook ||= with_package(Clock.new(@limits.max_seconds)) do |package, clock|
+        Workbook.read(package, limits: @limits, clock: clock, source_label: source_label)
+      end
+    end
+
+    # One pass over a worksheet: its shared strings and styles first, read
+    # whole, since parts are read one at a time, then the worksheet itself.
+    def with_worksheet(index, clock, styles: true)
+      info = workbook
+      entry = info.sheets.fetch(index)
+      with_package(clock) do |package|
+        unless entry.target
+          raise InvalidFileError.new("The worksheet part of sheet #{index} is missing", source: source_label)
+        end
+
+        context = { limits: @limits, clock: clock, source_label: source_label }
+        strings = styles && info.shared_strings_part && Workbook::SharedStrings.read(package, info.shared_strings_part, **context)
+        formats = styles && info.styles_part && Workbook::Styles.read(package, info.styles_part, **context)
+        yield Workbook::Worksheet.new(package, entry.target, strings: strings || nil, styles: formats || nil, **context)
+      end
+    end
+
+    def with_package(clock)
+      format
+      @source.open(limits: @limits) do |stream|
+        Package.open(stream.seekable_io, limits: @limits, source_label: source_label, clock: clock) do |package|
+          package.format
+          yield package, clock
+        end
+      end
     end
 
     def detect(stream)
@@ -128,10 +180,5 @@ module SheetKit
       found or raise SheetNotFoundError.new("No sheet #{sheet.inspect}", source: source_label)
     end
 
-    # A SheetKit::Error, so an application's ordinary error handling sees
-    # it; removed in M2.
-    def workbook_pending
-      raise Error.new("Reading the sheets of a workbook arrives in milestone M2", source: source_label)
-    end
   end
 end
