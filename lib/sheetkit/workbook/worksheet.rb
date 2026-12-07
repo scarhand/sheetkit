@@ -1,0 +1,444 @@
+# frozen_string_literal: true
+
+require "date"
+
+module SheetKit
+  module Workbook
+    # Streams the rows of one worksheet part, or reads its merged ranges and
+    # hidden columns (SPECIFICATION.md, sections 6.2 to 6.4). Internal API.
+    #
+    # Rows come in file order and must increase; cells are sorted within a
+    # row and a column stored twice is invalid. A missing r attribute
+    # continues from the previous row or cell. Numbers stay :number until
+    # number formats are read (M3).
+    class Worksheet
+      Metadata = Struct.new(:merged_ranges, :hidden_columns, keyword_init: true)
+
+      def initialize(package, part, strings:, styles:, limits:, clock:, source_label:)
+        @package = package
+        @part = part
+        @strings = strings
+        @styles = styles
+        @limits = limits
+        @clock = clock
+        @source_label = source_label
+      end
+
+      # Yields each Row. Errors raised by the block are the caller's and
+      # pass through unchanged.
+      def each_row(&block)
+        emit = lambda do |row|
+          block.call(row)
+        rescue Exception => e # rubocop:disable Lint/RescueException
+          raise XML::Parser::Passthrough, e
+        end
+        parse(RowsHandler.new(strings: @strings, styles: @styles, **context, emit: emit))
+      end
+
+      def metadata
+        handler = MetadataHandler.new(**context)
+        parse(handler)
+        Metadata.new(merged_ranges: handler.merged_ranges.freeze, hidden_columns: handler.hidden_columns.freeze)
+      end
+
+      private
+
+      def context
+        { part: @part, limits: @limits, source_label: @source_label }
+      end
+
+      def parse(handler)
+        @package.open_part(@part) do |io|
+          XML::Parser.parse(io, handler, part: @part, source_label: @source_label, limits: @limits, clock: @clock)
+        end
+      end
+
+      # Shared by both handlers: positions and errors.
+      class Base < XML::Parser::Handler
+        def initialize(part:, limits:, source_label:)
+          super()
+          @part = part
+          @limits = limits
+          @source_label = source_label
+        end
+
+        private
+
+        def invalid(message, row: nil, reference: nil)
+          raise InvalidFileError.new(message, source: @source_label, part: @part, row: row, reference: reference)
+        end
+
+        def limit(name, message, row: nil, reference: nil)
+          raise LimitExceededError.new(message, limit: name, source: @source_label, part: @part, row: row,
+                                                reference: reference)
+        end
+      end
+
+      # Merged ranges and hidden columns, for Sheet#merged_ranges and
+      # #hidden_columns. Cells are not read.
+      class MetadataHandler < Base
+        attr_reader :merged_ranges, :hidden_columns
+
+        def initialize(**)
+          super
+          @merged_ranges = []
+          @hidden_columns = []
+          @columns = {}
+        end
+
+        def start(name, attributes)
+          case name
+          when "col" then column(attributes)
+          when "mergeCell" then merge(attributes)
+          end
+        end
+
+        private
+
+        def column(attributes)
+          return unless TRUE_VALUES.include?(attributes["hidden"].to_s.downcase)
+
+          first = Integer(attributes["min"], 10)
+          last = Integer(attributes["max"] || attributes["min"], 10)
+          invalid("A column range is not valid") unless first.positive? && last >= first
+          ceiling = @limits.max_columns || 16_384
+          (first..[last, ceiling].min).each do |number|
+            next if @columns[number - 1]
+
+            @columns[number - 1] = true
+            @hidden_columns << (number - 1)
+          end
+        rescue ArgumentError, TypeError
+          invalid("A column range is not valid")
+        end
+
+        def merge(attributes)
+          ref = attributes["ref"].to_s
+          invalid("A merged range is not valid") unless Reference.parse_range(ref)
+
+          @merged_ranges << ref.upcase.delete("$")
+        end
+      end
+
+      # Rows and their cells.
+      class RowsHandler < Base
+        NUMBER = /\A[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?\z/
+        INTEGER = /\A[+-]?\d+\z/
+        ISO_DATE = /\A(\d{4})-(\d{2})-(\d{2})\z/
+        ISO_TIME = /(\d{2}):(\d{2})(?::(\d{2})(\.\d+)?)?/
+        ISO_DATE_TIME = /\A(\d{4})-(\d{2})-(\d{2})T#{ISO_TIME}\z/
+        ISO_TIME_ONLY = /\A#{ISO_TIME}\z/
+        BOOLEANS = { "1" => true, "true" => true, "0" => false, "false" => false }.freeze
+
+        # A formula that covers a range: an array formula or a data table.
+        Covering = Struct.new(:first, :last, :type, :range) do
+          def cover?(row, column)
+            row.between?(first[0], last[0]) && column.between?(first[1], last[1])
+          end
+        end
+
+        def initialize(strings:, styles:, emit:, **context)
+          super(**context)
+          @strings = strings
+          @styles = styles
+          @emit = emit
+          @in_data = false
+          @row = nil
+          @previous_row = nil
+          @cell = nil
+          @target = nil
+          @phonetic = 0
+          @cells_read = 0
+          @shared = {}
+          @coverings = []
+        end
+
+        def start(name, attributes)
+          if name == "sheetData"
+            @in_data = true
+            return
+          end
+          return unless @in_data
+
+          case name
+          when "row" then start_row(attributes)
+          when "c" then start_cell(attributes) if @row
+          else start_in_cell(name, attributes) if @cell
+          end
+        end
+
+        def text(string)
+          return unless @target
+
+          @target << string
+          max = @limits.max_cell_bytes
+          return unless max && @target.bytesize > max
+
+          limit(:max_cell_bytes, "A cell is over the #{max}-byte limit", row: @row[:number],
+                                                                          reference: reference)
+        end
+
+        def finish(name)
+          return unless @in_data
+
+          case name
+          when "sheetData" then @in_data = false
+          when "row" then finish_row if @row
+          when "c" then finish_cell if @cell
+          when "v", "f" then @target = nil
+          when "t"
+            if @target && @cell && @cell[:inline]
+              @cell[:inline] << @target
+              @target = nil
+            end
+          when "rPh" then @phonetic -= 1 if @cell
+          end
+        end
+
+        private
+
+        def reference
+          Reference.cell(@row[:number], @cell[:column])
+        end
+
+        def start_row(attributes)
+          number = attributes["r"] ? integer(attributes["r"]) : (@previous_row || 0) + 1
+          invalid("A row number is not valid", row: @previous_row) unless number&.positive?
+          invalid("Row #{number} is out of order", row: number) if @previous_row && number <= @previous_row
+
+          max = @limits.max_rows
+          limit(:max_rows, "More than #{max} rows", row: number) if max && number > max
+
+          @row = { number: number, hidden: TRUE_VALUES.include?(attributes["hidden"].to_s.downcase), cells: [],
+                   columns: {}, last_column: -1 }
+          @coverings.reject! { |covering| covering.last[0] < number }
+        end
+
+        def finish_row
+          row = @row
+          @previous_row = row[:number]
+          @row = nil
+          @emit.call(Row.new(number: row[:number], cells: row[:cells], hidden: row[:hidden]))
+        end
+
+        def start_cell(attributes)
+          number = @row[:number]
+          if attributes["r"]
+            row, column = Reference.parse(attributes["r"])
+            invalid("A cell reference is not valid", row: number) unless row
+            invalid("A cell reference is outside its row", row: number) unless row == number
+          else
+            column = @row[:last_column] + 1
+          end
+
+          max = @limits.max_columns
+          if max && column >= max
+            limit(:max_columns, "More than #{max} columns", row: number, reference: Reference.cell(number, column))
+          end
+          invalid("A column is stored twice", row: number, reference: Reference.cell(number, column)) if @row[:columns][column]
+
+          @cells_read += 1
+          max_cells = @limits.max_cells
+          limit(:max_cells, "More than #{max_cells} cells", row: number) if max_cells && @cells_read > max_cells
+
+          @row[:columns][column] = true
+          @row[:last_column] = column
+          @cell = { column: column, type: attributes["t"], style: attributes["s"], value: nil, formula: nil,
+                    formula_text: nil, inline: nil }
+        end
+
+        def start_in_cell(name, attributes)
+          case name
+          when "v" then @target = @cell[:value] = +""
+          when "f"
+            @cell[:formula] = attributes
+            @target = @cell[:formula_text] = +""
+          when "is" then @cell[:inline] = +""
+          when "rPh" then @phonetic += 1
+          when "t" then @target = +"" if @cell[:inline] && @phonetic.zero?
+          end
+        end
+
+        def finish_cell
+          cell = @cell
+          @target = nil
+          @phonetic = 0
+          @row[:cells] << build(cell)
+          @cell = nil
+        end
+
+        # The cell's reference text is made only for errors and formulas.
+        def build(cell)
+          row = @row[:number]
+          attributes = value(cell, row)
+          attributes[:row] = row
+          attributes[:column] = cell[:column]
+          attributes[:number_format] = number_format(cell[:style], row)
+          attributes.merge!(formula(cell, row)) if cell[:formula] || !@coverings.empty?
+          Cell.new(**attributes)
+        end
+
+        def number_format(style, row)
+          index = style ? integer(style) : 0
+          invalid("A style index is not valid", row: row, reference: reference) unless index && index >= 0
+          if @styles.nil?
+            return nil if index.zero?
+
+            invalid("The cell refers to a style the workbook does not have", row: row, reference: reference)
+          end
+          return nil if index.zero? && @styles.size.zero?
+
+          code = @styles[index]
+          invalid("The cell refers to a style the workbook does not have", row: row, reference: reference) if code == false
+          code
+        end
+
+        def formula(cell, row)
+          attributes = cell[:formula]
+          return covering(row, cell[:column]) unless attributes
+
+          text = Escapes.decode(cell[:formula_text].to_s)
+          ref = reference
+          case attributes["t"]
+          when "shared" then shared(attributes, text, row, ref)
+          when "array", "dataTable" then anchor(attributes, text, row, ref)
+          else { formula_type: :normal, formula: text }
+          end
+        end
+
+        def shared(attributes, text, row, ref)
+          index = integer(attributes["si"])
+          invalid("A shared formula has no index", row: row, reference: ref) unless index && index >= 0
+          @shared[index] = [text, ref].freeze if !text.empty? && !@shared.key?(index)
+          master_text, master = @shared[index]
+          { formula_type: :shared, formula: text.empty? ? nil : text, shared_formula_index: index,
+            shared_formula: master_text, shared_formula_master: master }
+        end
+
+        def anchor(attributes, text, row, ref)
+          stored = attributes["ref"].to_s
+          first, last = Reference.parse_range(stored.empty? ? ref : stored)
+          invalid("A formula range is not valid", row: row, reference: ref) unless first
+
+          type = attributes["t"] == "array" ? :array : :data_table
+          range = Reference.cell(*first) + (first == last ? "" : ":#{Reference.cell(*last)}")
+          @coverings << Covering.new(first, last, type, range) unless first == last
+          if type == :array
+            { formula_type: :array, formula: text, array_formula_range: range }
+          else
+            { formula_type: :data_table }
+          end
+        end
+
+        def covering(row, column)
+          found = @coverings.find { |covering| covering.cover?(row, column) } or return {}
+          return { formula_type: :data_table } if found.type == :data_table
+
+          { formula_type: :array, array_formula_range: found.range }
+        end
+
+        def value(cell, row)
+          stored = cell[:value]
+          case cell[:type]
+          when "s" then shared_string(stored, row)
+          when "inlineStr"
+            text = cell[:inline] || stored
+            text ? string(Escapes.decode(text)) : empty
+          when "str" then stored ? string(Escapes.decode(stored)) : empty
+          when "b" then boolean(stored, row)
+          when "e" then stored ? { kind: :error, value: stored, raw_value: stored } : empty
+          when "d" then iso(stored)
+          when nil, "n" then number(stored, row)
+          else invalid("The cell type is not valid", row: row, reference: reference)
+          end
+        end
+
+        def empty
+          { kind: :empty, cached: false }
+        end
+
+        def string(text)
+          { kind: :string, value: text, raw_value: text }
+        end
+
+        def shared_string(stored, row)
+          return empty if stored.nil?
+
+          index = integer(stored.strip)
+          invalid("A shared-string index is not valid", row: row, reference: reference) unless index && index >= 0
+          unless @strings && index < @strings.size
+            invalid("The cell refers to a shared string the workbook does not have", row: row, reference: reference)
+          end
+          string(@strings[index])
+        end
+
+        def boolean(stored, row)
+          return empty if stored.nil?
+
+          value = BOOLEANS.fetch(stored.strip.downcase) { invalid("A boolean is not valid", row: row, reference: reference) }
+          { kind: :boolean, value: value, raw_value: stored }
+        end
+
+        def number(stored, row)
+          return empty if stored.nil?
+
+          text = stored.strip
+          return empty if text.empty?
+
+          invalid("A number is not valid", row: row, reference: reference) unless NUMBER.match?(text)
+          value = INTEGER.match?(text) ? Integer(text, 10) : Float(text)
+          invalid("A number is not finite", row: row, reference: reference) unless value.is_a?(Integer) || value.finite?
+
+          { kind: :number, value: value, raw_value: stored }
+        end
+
+        # ISO 8601 (t="d"): the text decides the kind. A value with a zone,
+        # or one that is not valid, stays text, so no zone is applied.
+        def iso(stored)
+          return empty if stored.nil?
+
+          text = stored.strip
+          value = iso_value(text)
+          return { kind: :string, value: stored, raw_value: stored } unless value
+
+          { kind: value[0], value: value[1], raw_value: stored }
+        end
+
+        def iso_value(text)
+          if (match = ISO_DATE.match(text))
+            date = date(match[1], match[2], match[3]) or return nil
+            [:date, date]
+          elsif (match = ISO_DATE_TIME.match(text))
+            date = date(match[1], match[2], match[3]) or return nil
+            seconds = seconds(match[4], match[5], match[6], match[7]) or return nil
+            [:date_time, WallTime.new(date, seconds)]
+          elsif (match = ISO_TIME_ONLY.match(text))
+            seconds = seconds(match[1], match[2], match[3], match[4]) or return nil
+            [:time, seconds]
+          end
+        end
+
+        def date(year, month, day)
+          Date.new(year.to_i, month.to_i, day.to_i)
+        rescue Date::Error, ArgumentError
+          nil
+        end
+
+        def seconds(hours, minutes, secs, fraction)
+          hours = hours.to_i
+          minutes = minutes.to_i
+          whole = secs.to_i
+          return nil if hours > 23 || minutes > 59 || whole > 59
+
+          (hours * 3600) + (minutes * 60) + whole + (fraction ? Rational(fraction.delete_prefix("."), 10**(fraction.size - 1)) : 0)
+        end
+
+        def integer(text)
+          Integer(text.to_s, 10)
+        rescue ArgumentError
+          nil
+        end
+      end
+    end
+  end
+end

@@ -2,7 +2,7 @@
 
 A read-only, streaming Ruby reader for CSV, TSV, `.xlsx` and `.xlsm` files.
 
-**Status: milestone M1.** CSV and TSV are read; `.xlsx` and `.xlsm` workbooks are recognised and checked, and their sheets and rows arrive in M2. `.xls`, `.xlsb`, `.ods`, Numbers and password-protected workbooks are refused with a reason. The full API is in [`SPECIFICATION.md`](SPECIFICATION.md).
+**Status: milestone M2.** CSV, TSV, `.xlsx` and `.xlsm` are read: sheets, rows and cells with their types, formulas and saved results. Number formats (dates and times from serials, percentages and canonical `to_s`) arrive in M3; until then numbers are `:number` and shown as stored. `.xls`, `.xlsb`, `.ods`, Numbers and password-protected workbooks are refused with a reason. The full API is in [`SPECIFICATION.md`](SPECIFICATION.md).
 
 ```ruby
 require "sheetkit"
@@ -19,7 +19,7 @@ reader.close
 
 Delimited text is decoded from UTF-8, UTF-16 (with a byte-order mark) or Windows-1252, split on the comma, semicolon, tab or bar it uses, and kept as text: nothing is converted. Both can be given: `csv: { encoding: "ISO-8859-1", col_sep: ";" }`.
 
-SheetKit is a sister project of [fitkit](https://github.com/scarhand/fitkit) (FIT), [tcxkit](https://github.com/scarhand/tcxkit) (TCX) and [gpxkit](https://github.com/scarhand/gpxkit) (GPX), and shares their reader contract. When workbooks are read (M2 and M3):
+SheetKit is a sister project of [fitkit](https://github.com/scarhand/fitkit) (FIT), [tcxkit](https://github.com/scarhand/tcxkit) (TCX) and [gpxkit](https://github.com/scarhand/gpxkit) (GPX), and shares their reader contract. Workbooks (the date and time typing below arrives in M3):
 
 ```ruby
 require "sheetkit"
