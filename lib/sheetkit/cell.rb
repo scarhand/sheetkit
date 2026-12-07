@@ -1,0 +1,75 @@
+# frozen_string_literal: true
+
+module SheetKit
+  # One cell of a row (SPECIFICATION.md, section 6.4).
+  #
+  # kind is :string, :number, :boolean, :date, :time, :date_time, :error or
+  # :empty. value is typed, raw_value the text the file stores; both are nil
+  # when there is none.
+  class Cell
+    KINDS = %i[string number boolean date time date_time error empty].freeze
+
+    attr_reader :row, :column, :kind, :value, :raw_value, :number_format, :formula, :shared_formula_index
+
+    def initialize(row:, column:, kind:, value: nil, raw_value: nil, number_format: nil, formula: nil,
+                   formula_flag: !formula.nil?, cached: !raw_value.nil?, elapsed: false, shared_formula_index: nil)
+      raise ArgumentError, "unknown kind #{kind.inspect}" unless KINDS.include?(kind)
+
+      @row = row
+      @column = column
+      @kind = kind
+      @value = value
+      @raw_value = raw_value
+      @number_format = number_format
+      @formula = formula
+      @formula_flag = formula_flag
+      @cached = cached
+      @elapsed = elapsed
+      @shared_formula_index = shared_formula_index
+      freeze
+    end
+
+    def self.empty(row:, column:)
+      new(row: row, column: column, kind: :empty)
+    end
+
+    def reference
+      Reference.cell(row, column)
+    end
+
+    def formula?
+      @formula_flag
+    end
+
+    def cached?
+      @cached
+    end
+
+    def missing_result?
+      formula? && !cached?
+    end
+
+    def elapsed?
+      @elapsed
+    end
+
+    def empty?
+      kind == :empty
+    end
+
+    # Canonical text (SPECIFICATION.md, section 6.5). Number formats arrive
+    # in milestone M3; until then a value is shown as stored.
+    def to_s
+      case kind
+      when :empty then ""
+      when :string, :error then value
+      when :boolean then value ? "TRUE" : "FALSE"
+      else raw_value.to_s
+      end
+    end
+
+    def inspect
+      "#<#{self.class.name} #{reference} #{kind}>"
+    end
+  end
+end

@@ -97,8 +97,8 @@ end
 - `sheets` lists the worksheets in workbook order, hidden ones included (`state` is `:visible`, `:hidden` or `:very_hidden`). Chart sheets, dialog sheets and macro sheets are not listed. A CSV or TSV source has one sheet, named by `source_label` or `nil`.
 - `each_row(sheet = 0)` takes a `Sheet`, its index or its name, streams that sheet's rows, and returns an Enumerator without a block. An unknown sheet raises `SheetNotFoundError`.
 - Rows are yielded in file order. Rows the file leaves out are not yielded: `row.number` shows the gap. A row the file writes without any cell is yielded with no cells.
-- Seekable sources can be read again. A non-seekable IO is copied to a `Tempfile` (counted against `max_bytes`) when it holds a workbook, because a ZIP is read from its central directory at the end; delimited text from a non-seekable IO can be read once, and a second pass raises `Error`.
-- Caller-owned IO is closed only with `close_io: true`.
+- Every source can be read again. A seekable IO is read from its position at construction on every pass. A non-seekable IO is copied to a `Tempfile` on first use (counted against `max_bytes`), because a ZIP is read from its central directory at the end and `format`, `sheets` and `each_row` each read the source; `Reader#close` removes the copy. (Amended in M1: the draft let delimited text from a non-seekable IO be read once.)
+- Caller-owned IO is closed only with `close_io: true`, by `Reader#close`, or as soon as a non-seekable IO has been copied.
 - Time spent in the caller's block does not count towards `max_seconds`.
 
 ### 6.2 Sheets
@@ -173,8 +173,8 @@ The number format decides only whether a number is a date, a time or both, and h
 
 ### 6.6 CSV and TSV
 
-- **Encoding**: a UTF-8 byte-order mark means UTF-8; a UTF-16 mark means UTF-16 LE or BE (spreadsheet apps write "Unicode text" this way). Without a mark, text that is valid UTF-8 is UTF-8, and anything else is Windows-1252. `csv: { encoding: "ISO-8859-1" }` overrides this. Text is returned in UTF-8; bytes that are not valid in the chosen encoding raise `InvalidFileError`.
-- **Delimiter**: `:tsv` uses tabs. For `:csv`, or detected text, the delimiter is the one of comma, semicolon, tab and vertical bar that splits the first 20 non-empty lines (outside quotes) into the most consistent number of fields, and comma when none does. Spreadsheet apps in many European locales write semicolons. `csv: { col_sep: ";" }` overrides it (decision 2, section 13).
+- **Encoding**: a UTF-8 byte-order mark means UTF-8; a UTF-16 mark means UTF-16 LE or BE (spreadsheet apps write "Unicode text" this way). Without a mark, the first character that is not ASCII decides: a valid UTF-8 sequence means UTF-8, anything else Windows-1252, so the whole file need not be read first. A later byte that is not valid in the chosen encoding raises `InvalidFileError` with its line. `csv: { encoding: "ISO-8859-1" }` overrides this. Text is returned in UTF-8; bytes that are not valid in the chosen encoding raise `InvalidFileError`.
+- **Delimiter**: `:tsv` uses tabs. For `:csv`, or detected text, the delimiter is the one of comma, semicolon, tab and vertical bar that splits the first 20 non-empty lines (outside quotes) into the most consistent number of fields (the largest share of lines with the most common count, which must be at least two), and comma when none does. A tie goes to semicolon, then tab, comma and bar: a text that splits as consistently on semicolons is rarely a comma file with a semicolon in every line, while a semicolon file with decimal commas often splits on commas too. Spreadsheet apps in many European locales write semicolons. `csv: { col_sep: ";" }` overrides it (decision 2, section 13).
 - **Quotes** follow RFC 4180; a quote inside an unquoted field is kept as text, as many exporters write it. Line ends may be CRLF, LF or CR.
 - **Values**: every cell is a `:string`, or `:empty` when the field is empty. Nothing is converted.
 
@@ -241,7 +241,7 @@ Names match fitkit, tcxkit and gpxkit where the meaning matches.
 ## 11. Compatibility and packaging
 
 - Ruby 3.1+, CI on 3.1, 3.2, 3.3, 3.4 and 4.0.
-- Runtime dependencies: `nokogiri ~> 1.16`, `rubyzip ~> 3.0` and `csv ~> 3.2` (a bundled gem since Ruby 3.4).
+- Runtime dependencies: `nokogiri ~> 1.16`, `rubyzip ~> 3.0` and `csv >= 3.2.3, < 4` (a bundled gem since Ruby 3.4; 3.2.3 added `max_field_size`).
 - Semantic versioning. Publish to RubyGems only after the maintainer approves a release.
 
 ## 12. Milestones
