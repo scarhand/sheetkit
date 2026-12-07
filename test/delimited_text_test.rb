@@ -148,8 +148,30 @@ class DelimitedTextTest < Minitest::Test
 
     assert_equal "c", row[2].value
     assert_equal "b", row["b"].value
-    assert_nil row["Z"]
+    assert_predicate row["Z"], :empty?
+    assert_equal 3, row.width
     assert_equal %w[a b c], row.values
     refute row.hidden?
+  end
+
+  def test_sheet_names_match_exactly_then_without_case
+    reader = SheetKit::Reader.new(io("a\n"), source_label: "Log.csv")
+
+    assert_equal [["a"]], reader.each_row("log.CSV").map { |row| row.cells.map(&:to_s) }
+  end
+
+  def test_an_encoding_given_removes_only_its_own_mark
+    latin1 = "\xEF\xBB\xBFcaf\xE9\n".b
+    assert_equal [["\u00EF\u00BB\u00BFcaf\u00E9"]], rows_of(io(latin1), csv: { encoding: "ISO-8859-1" })
+    assert_equal [["caf\u00E9"]], rows_of(io("\xEF\xBB\xBFcaf\xC3\xA9\n".b), csv: { encoding: "UTF-8" })
+  end
+
+  def test_a_field_over_the_limit_gives_its_cell
+    error = assert_raises(SheetKit::LimitExceededError) do
+      rows_of(io("a,b\nc,#{'d' * 20}\n"), limits: { max_cell_bytes: 10 })
+    end
+
+    assert_equal :max_cell_bytes, error.limit
+    assert_equal 2, error.row
   end
 end

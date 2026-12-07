@@ -82,7 +82,89 @@ class PackageTest < Minitest::Test
     assert_raises(SheetKit::InvalidFileError) { format_of(WorkbookParts.zip(parts)) }
 
     bytes = WorkbookParts.zip(WorkbookParts.parts)
-    assert_raises(SheetKit::InvalidFileError) { format_of(bytes.byteslice(0, bytes.bytesize - 30)) }
+    damaged = bytes.sub("PK\x01\x02".b, "PK\x09\x09".b)
+    assert_raises(SheetKit::InvalidFileError) { format_of(damaged) }
+  end
+
+  def test_a_zip_without_its_end_record_is_truncated
+    bytes = WorkbookParts.zip(WorkbookParts.parts)
+
+    assert_raises(SheetKit::TruncatedFileError) { format_of(bytes.byteslice(0, bytes.bytesize - 30)) }
+    assert_raises(SheetKit::TruncatedFileError) { format_of(bytes.byteslice(0, 200)) }
+  end
+
+  def test_a_part_whose_deflate_stream_ends_early
+    parts = WorkbookParts.parts.to_a
+    data = parts[1][1]
+    cut = ZipBuilder.deflate(data).byteslice(0, 40)
+    parts[1] = ZipBuilder::Entry.new(name: "_rels/.rels", data: data, raw: cut)
+
+    error = assert_raises(SheetKit::Error) { format_of(ZipBuilder.build(parts)) }
+    assert_includes [SheetKit::TruncatedFileError, SheetKit::InvalidFileError], error.class
+    assert_equal "_rels/.rels", error.part
+  end
+
+  def test_a_local_header_that_disagrees_with_the_directory_is_refused
+    { local_name: "_rels/other.rels", local_method: 0, local_flags: 1 }.each do |field, value|
+      parts = WorkbookParts.parts.to_a
+      parts[1] = ZipBuilder::Entry.new(name: "_rels/.rels", data: parts[1][1], field => value)
+
+      error = assert_raises(SheetKit::UnsafeContentError, field.to_s) { format_of(ZipBuilder.build(parts)) }
+      assert_equal "_rels/.rels", error.part
+    end
+  end
+
+  def test_overlapping_parts_are_refused
+    parts = WorkbookParts.parts.to_a
+    rels = parts.delete_at(1)
+    deflated = ZipBuilder.deflate(rels[1])
+    # The directory claims the first part runs on into the next one.
+    overlapping = ZipBuilder::Entry.new(name: rels[0], data: rels[1], declared_compressed_size: deflated.bytesize + 200)
+
+    error = assert_raises(SheetKit::UnsafeContentError) { format_of(ZipBuilder.build([overlapping] + parts)) }
+    assert_equal "[Content_Types].xml", error.part
+  end
+
+  def test_the_total_inflated_in_one_pass_is_limited
+    error = assert_raises(SheetKit::LimitExceededError) do
+      SheetKit::Reader.new(io(WorkbookParts.zip(WorkbookParts.parts)), limits: { max_total_bytes: 500 }).format
+    end
+
+    assert_equal :max_total_bytes, error.limit
+  end
+
+  def test_xml_depth_and_element_count_are_limited
+    deep = %(<?xml version="1.0"?><Types xmlns="x">#{'<a>' * 70}#{'</a>' * 70}</Types>)
+    parts = WorkbookParts.parts.merge("[Content_Types].xml" => deep)
+    depth = assert_raises(SheetKit::LimitExceededError) { format_of(WorkbookParts.zip(parts)) }
+    assert_equal :max_depth, depth.limit
+    assert_equal "[Content_Types].xml", depth.part
+
+    elements = assert_raises(SheetKit::LimitExceededError) do
+      SheetKit::Reader.new(io(WorkbookParts.zip(WorkbookParts.parts)), limits: { max_elements: 2 }).format
+    end
+    assert_equal :max_elements, elements.limit
+  end
+
+  def test_malformed_xml_gives_its_line
+    rels = %(<?xml version="1.0"?>\n<Relationships>\n<Relationship Id="rId1"></Wrong>\n</Relationships>)
+    error = assert_raises(SheetKit::InvalidFileError) do
+      format_of(WorkbookParts.zip(WorkbookParts.parts.merge("_rels/.rels" => rels)))
+    end
+
+    assert_equal "_rels/.rels", error.part
+    assert_equal 3, error.line
+  end
+
+  def test_relationship_targets_resolve_as_opc_does
+    parts = WorkbookParts.parts
+    parts["_rels/.rels"] = WorkbookParts.root_relationships("./xl/sub/../work%62ook.xml")
+    assert_equal :xlsx, format_of(WorkbookParts.zip(parts))
+
+    ["file:///etc/passwd", "https://example.com/workbook.xml", "../../workbook.xml"].each do |target|
+      parts["_rels/.rels"] = WorkbookParts.root_relationships(target)
+      assert_raises(SheetKit::InvalidFileError, target) { format_of(WorkbookParts.zip(parts)) }
+    end
   end
 
   def test_a_utf16_part_is_read

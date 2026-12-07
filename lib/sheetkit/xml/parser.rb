@@ -10,13 +10,15 @@ module SheetKit
     #
     # Refuses a DTD (UnsafeContentError): SpreadsheetML never needs one, and
     # it is where entities are declared. Entities are never replaced, and a
-    # reference to one declared anyway is refused too. Internal API.
+    # reference to one declared anyway is refused too. Element nesting and
+    # the number of elements are held to Limits#max_depth and #max_elements.
+    # Errors give the line and column in the part. Internal API.
     module Parser
       module_function
 
-      def parse(io, handler, part:, source_label:)
+      def parse(io, handler, part:, source_label:, limits: Limits::DEFAULT)
         guard = Guard.new(io, part: part, source_label: source_label)
-        document = Document.new(handler, part: part, source_label: source_label)
+        document = Document.new(handler, part: part, source_label: source_label, limits: limits)
         Nokogiri::XML::SAX::Parser.new(document).parse_io(guard) do |context|
           context.replace_entities = false
           context.recovery = false
@@ -32,7 +34,8 @@ module SheetKit
       rescue StandardError => e
         raise guard.error if guard&.error
 
-        raise InvalidFileError.new("The part cannot be read as XML (#{e.class.name})", source: source_label, part: part)
+        raise InvalidFileError.new("The part cannot be read as XML (#{e.class.name})", source: source_label, part: part,
+                                                                                       **document&.position.to_h)
       end
 
       # Receives a part's elements. Subclasses override what they need.
@@ -46,20 +49,39 @@ module SheetKit
       class Document < Nokogiri::XML::SAX::Document
         attr_writer :context
 
-        def initialize(handler, part:, source_label:)
+        def initialize(handler, part:, source_label:, limits:)
           super()
           @handler = handler
           @part = part
           @source_label = source_label
+          @max_depth = limits.max_depth
+          @max_elements = limits.max_elements
+          @depth = 0
+          @elements = 0
+        end
+
+        # line: and column: of the parser in the part, as far as known.
+        def position
+          return {} unless @context
+
+          { line: @context.line, column: @context.column }.reject { |_, value| value.nil? || value.zero? }
+        rescue StandardError
+          {}
         end
 
         def start_element_namespace(name, attrs = [], _prefix = nil, _uri = nil, _namespaces = [])
+          @depth += 1
+          @elements += 1
+          limit(:max_depth, "Elements nest more than #{@max_depth} deep") if @max_depth && @depth > @max_depth
+          limit(:max_elements, "More than #{@max_elements} elements") if @max_elements && @elements > @max_elements
+
           attributes = {}
           attrs.each { |attribute| attributes[attribute.localname] = attribute.value }
           @handler.start(name, attributes)
         end
 
         def end_element_namespace(name, _prefix = nil, _uri = nil)
+          @depth -= 1
           @handler.finish(name)
         end
 
@@ -74,15 +96,23 @@ module SheetKit
         # Nokogiri calls this for a reference to an entity declared in a DTD,
         # never for the five predefined entities or character references.
         def reference(_name, _content)
-          raise UnsafeContentError.new("A reference to a DTD entity", source: @source_label, part: @part)
+          raise UnsafeContentError.new("A reference to a DTD entity", source: @source_label, part: @part, **position)
         end
 
+        # libxml2's message names the problem; it never quotes the part's text
+        # beyond a name, and is cut short to be safe.
         def error(message)
           raise InvalidFileError.new("Malformed XML: #{message.to_s.strip[0, 120]}", source: @source_label,
-                                                                                    part: @part, row: nil)
+                                                                                    part: @part, **position)
         end
 
         def warning(_message); end
+
+        private
+
+        def limit(name, message)
+          raise LimitExceededError.new(message, limit: name, source: @source_label, part: @part, **position)
+        end
       end
 
       # The IO Nokogiri reads from. It refuses a DTD in the prolog before

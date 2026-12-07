@@ -9,9 +9,11 @@ module SheetKit
   #   reader.each_row { |row| row.cells.map(&:to_s) }
   #
   # source is a path, a Pathname or an IO-like object that responds to read.
-  # format: :xlsx, :xlsm, :csv or :tsv skips detection; nil detects it from
-  # the first bytes, never the name. csv: takes encoding:, col_sep: and
-  # row_sep: for delimited text (section 6.6).
+  # The format is detected from the first bytes, never the name. format:
+  # :csv or :tsv chooses how text is split, and :xlsx or :xlsm requires that
+  # kind of workbook; none of them makes SheetKit read a file as something it
+  # is not. csv: takes encoding:, col_sep: and row_sep: for delimited text
+  # (section 6.6).
   #
   # limits: a SheetKit::Limits, or a Hash of its keywords. Limits::DEFAULT
   # unless given; Limits.none switches them off.
@@ -32,7 +34,7 @@ module SheetKit
       raise ArgumentError, "unknown csv option #{unknown.first.inspect}" unless unknown.empty?
 
       @source = Source.new(source, close_io: close_io, source_label: source_label)
-      @format = format
+      @requested_format = format
       @limits = Limits.coerce(limits)
       @csv = csv.dup.freeze
     end
@@ -42,9 +44,9 @@ module SheetKit
     end
 
     # :xlsx, :xlsm, :csv or :tsv. Raises UnsupportedFormatError for a format
-    # this gem recognises but does not read.
+    # this gem recognises but does not read, or one that is not format:.
     def format
-      @format ||= @source.open(limits: @limits) { |stream| detect(stream) }
+      @format ||= requested(@source.open(limits: @limits) { |stream| detect(stream) })
     end
 
     def sheets
@@ -95,14 +97,33 @@ module SheetKit
       end
     end
 
+    # The detected format, checked against format: when it was passed.
+    def requested(detected)
+      return detected if @requested_format.nil? || @requested_format == detected
+      return @requested_format if TEXT_FORMATS.include?(@requested_format) && TEXT_FORMATS.include?(detected)
+
+      message = if TEXT_FORMATS.include?(detected)
+                  "The file is delimited text, not a workbook"
+                elsif TEXT_FORMATS.include?(@requested_format)
+                  "The file is a workbook, not delimited text"
+                else
+                  "The workbook is #{detected}, not #{@requested_format}"
+                end
+      raise UnsupportedFormatError.new(message, reason: :not_a_spreadsheet, source: source_label)
+    end
+
+    # A Sheet, an index in sheets, or a name: exact first, then without
+    # regard to case, as Excel compares sheet names.
     def find_sheet(sheet)
-      found = sheets.find do |candidate|
-        case sheet
-        when Sheet then candidate.index == sheet.index && candidate.name == sheet.name
-        when Integer then candidate.index == sheet
-        else !sheet.nil? && candidate.name == sheet.to_s
-        end
-      end
+      all = sheets
+      found = case sheet
+              when Sheet then all.find { |candidate| candidate.index == sheet.index && candidate.name == sheet.name }
+              when Integer then all.find { |candidate| candidate.index == sheet }
+              when String, Symbol
+                name = sheet.to_s
+                all.find { |candidate| candidate.name == name } ||
+                  all.find { |candidate| candidate.name&.casecmp?(name) }
+              end
       found or raise SheetNotFoundError.new("No sheet #{sheet.inspect}", source: source_label)
     end
 

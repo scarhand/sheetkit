@@ -2,7 +2,7 @@
 
 A read-only, streaming Ruby reader for CSV, TSV, `.xlsx` and `.xlsm` files.
 
-**Status: milestone M1.** CSV and TSV are read; `.xlsx` and `.xlsm` workbooks are recognised and checked, and their sheets and rows arrive in M2. `.xls`, `.xlsb`, `.ods` and password-protected workbooks are refused with a reason. The full API is in [`SPECIFICATION.md`](SPECIFICATION.md).
+**Status: milestone M1.** CSV and TSV are read; `.xlsx` and `.xlsm` workbooks are recognised and checked, and their sheets and rows arrive in M2. `.xls`, `.xlsb`, `.ods`, Numbers and password-protected workbooks are refused with a reason. The full API is in [`SPECIFICATION.md`](SPECIFICATION.md).
 
 ```ruby
 require "sheetkit"
@@ -41,7 +41,7 @@ cell.number_format                   # => "m:ss"
 ## Principles
 
 - Read-only: never writes, repairs or recalculates files.
-- Untrusted input: no network access, no macros, external links or connections, no DTDs, and enforced limits on size, compression ratio, rows, columns and time.
+- Untrusted input: no network access, no macros, external links or connections, no DTDs, and enforced limits on size, inflation, ZIP entries, XML depth, rows, columns, cells and time.
 - Values exactly as stored next to typed values; a formula's saved result is used, and a formula without one has no value.
 - Nothing rounded away: times keep their seconds, whatever the number format shows.
 

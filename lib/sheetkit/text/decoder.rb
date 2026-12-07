@@ -12,14 +12,16 @@ module SheetKit
     #   part of the text is valid UTF-8 the whole file is read as UTF-8,
     #   otherwise as Windows-1252. A later byte that is not valid in the
     #   chosen encoding raises InvalidFileError.
-    # - encoding: decides instead.
+    # - encoding: decides instead; only that encoding's mark is removed.
     #
     # Lines are counted, so an error can say which line. Internal API.
     class Decoder
       CHUNK_BYTES = 64 * 1024
-      UTF8_BOM = "\xEF\xBB\xBF".b
-      UTF16LE_BOM = "\xFF\xFE".b
-      UTF16BE_BOM = "\xFE\xFF".b
+      BOMS = {
+        "\xEF\xBB\xBF".b => Encoding::UTF_8,
+        "\xFF\xFE".b => Encoding::UTF_16LE,
+        "\xFE\xFF".b => Encoding::UTF_16BE
+      }.freeze
       FALLBACK = Encoding::Windows_1252
 
       attr_reader :encoding
@@ -118,18 +120,16 @@ module SheetKit
         true
       end
 
+      # A byte-order mark decides the encoding and is removed. With encoding:
+      # given, only that encoding's mark is removed; other leading bytes are
+      # text.
       def strip_bom(chunk)
-        if chunk.start_with?(UTF8_BOM)
-          @encoding ||= Encoding::UTF_8
-          return chunk.byteslice(UTF8_BOM.bytesize..)
-        end
-        if chunk.start_with?(UTF16LE_BOM)
-          @encoding ||= Encoding::UTF_16LE
-          return chunk.byteslice(2..)
-        end
-        if chunk.start_with?(UTF16BE_BOM)
-          @encoding ||= Encoding::UTF_16BE
-          return chunk.byteslice(2..)
+        BOMS.each do |bom, encoding|
+          next unless chunk.start_with?(bom)
+          next if @encoding && @encoding != encoding
+
+          @encoding = encoding
+          return chunk.byteslice(bom.bytesize..)
         end
         chunk
       end

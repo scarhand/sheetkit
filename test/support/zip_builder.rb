@@ -5,8 +5,10 @@ require "zlib"
 # Writes ZIP files byte by byte, so a test controls what the directory
 # claims: sizes, flags and compression methods, true or not.
 module ZipBuilder
+  # local_name, local_method and local_flags write a local header that
+  # disagrees with the directory.
   Entry = Struct.new(:name, :data, :method, :flags, :declared_size, :declared_compressed_size,
-                     :raw, keyword_init: true)
+                     :raw, :local_name, :local_method, :local_flags, keyword_init: true)
 
   module_function
 
@@ -26,8 +28,9 @@ module ZipBuilder
       name = entry.name.b
       offset = out.bytesize
 
-      out << ["PK\x03\x04".b, 20, flags, method, 0, 0x5821, crc, compressed_size, size, name.bytesize, 0]
-             .pack("a4vvvvvVVVvv") << name << compressed
+      local_name = (entry.local_name || entry.name).b
+      out << ["PK\x03\x04".b, 20, entry.local_flags || flags, entry.local_method || method, 0, 0x5821, crc,
+              compressed_size, size, local_name.bytesize, 0].pack("a4vvvvvVVVvv") << local_name << compressed
       central << ["PK\x01\x02".b, 20, 20, flags, method, 0, 0x5821, crc, compressed_size, size, name.bytesize,
                   0, 0, 0, 0, 0, offset].pack("a4vvvvvvVVVvvvvvVV") << name
     end

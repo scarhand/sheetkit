@@ -55,6 +55,9 @@ module SheetKit
 
         raise InvalidFileError.new("Malformed delimited text: #{e.message.sub(/ in line \d+\.?\z/, '')}",
                                    source: @source_label, row: number)
+      rescue EncodingError => e
+        raise InvalidFileError.new("The text cannot be read (#{e.class.name.split('::').last})",
+                                   source: @source_label, row: number)
       end
 
       def cells(number, fields)
@@ -85,8 +88,8 @@ module SheetKit
           next unless max_bytes && field && field.bytesize > max_bytes
 
           raise LimitExceededError.new("A field is over the #{max_bytes}-byte limit", limit: :max_cell_bytes,
-                                                                                       source: @source_label,
-                                                                                       row: number, column: column)
+                                                                                       source: @source_label, row: number,
+                                                                                       reference: Reference.cell(number, column))
         end
       end
 

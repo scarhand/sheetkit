@@ -47,6 +47,41 @@ class DetectionTest < Minitest::Test
     assert_equal :encrypted, refusal(OLE + ("\x00".b * 70_000) + "EncryptedPackage".encode("UTF-16LE").b)
     assert_equal :not_a_spreadsheet, refusal(".FIT\x0E\x10\x00\x00\x00\x00".b)
     assert_equal :not_a_spreadsheet, refusal("\x89PNG\r\n\x1A\n\x00\x00\x00\rIHDR".b)
+    assert_equal :numbers, refusal(ZipBuilder.build([["Index/Document.iwa", "x"], ["Metadata/Properties.plist", "x"]]))
+    assert_equal :numbers, refusal(ZipBuilder.build([["Index.zip", "x"]]))
+    addin = WorkbookParts.parts("application/vnd.ms-excel.addin.macroEnabled.main+xml")
+    assert_equal :not_a_spreadsheet, refusal(WorkbookParts.zip(addin))
+  end
+
+  # Signatures that would pass the NUL check, because the bytes after them
+  # are text.
+  def test_binary_signatures_are_refused_before_text
+    fit = "\x0E\x20\x5C\x08\x41\x41\x41\x41.FIT" + "a,b\n" * 10
+    ["%PDF-1.7\na,b\n", "\x1F\x8Ba,b\n", "\xFF\xD8\xFF\xE0a,b\n", "GIF89aa,b\n", fit].each do |bytes|
+      assert_equal :not_a_spreadsheet, refusal(bytes.b), bytes.inspect
+    end
+  end
+
+  def test_utf32_is_refused_and_utf16_is_text
+    assert_equal :not_a_spreadsheet, refusal("\xFF\xFE\x00\x00".b + "a,b\n".encode("UTF-32LE").b)
+    assert_equal :not_a_spreadsheet, refusal("\x00\x00\xFE\xFF".b + "a,b\n".encode("UTF-32BE").b)
+    assert_equal :csv, format_of("\xFF\xFE".b + "a,b\n".encode("UTF-16LE").b)
+    assert_equal :csv, format_of("\xFE\xFF".b + "a,b\n".encode("UTF-16BE").b)
+  end
+
+  def test_format_never_reads_a_file_as_something_it_is_not
+    workbook = WorkbookParts.zip(WorkbookParts.parts)
+
+    assert_equal :tsv, SheetKit::Reader.new(io("a,b\n"), format: :tsv).format
+    assert_equal :xlsx, SheetKit::Reader.new(io(workbook), format: :xlsx).format
+    [[workbook, :csv], [workbook, :xlsm], ["a,b\n", :xlsx], ["a\x00b".b, :csv]].each do |bytes, format|
+      assert_raises(SheetKit::UnsupportedFormatError, format.to_s) do
+        SheetKit::Reader.new(io(bytes), format: format).format
+      end
+    end
+    assert_equal :xls, assert_raises(SheetKit::UnsupportedFormatError) {
+      SheetKit::Reader.new(io(OLE + ("\x00".b * 600)), format: :csv).each_row.first
+    }.reason
   end
 
   def test_a_main_part_that_is_missing_or_external

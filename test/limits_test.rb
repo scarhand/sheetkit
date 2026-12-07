@@ -7,6 +7,10 @@ class LimitsTest < Minitest::Test
     assert_equal 100 * 1024 * 1024, SheetKit::Limits::DEFAULT.max_bytes
     assert_equal 1_048_576, SheetKit::Limits::DEFAULT.max_rows
     assert_nil SheetKit::Limits::DEFAULT.max_seconds
+    assert_equal 1024 * 1024 * 1024, SheetKit::Limits::DEFAULT.max_total_bytes
+    assert_equal 64, SheetKit::Limits::DEFAULT.max_depth
+    assert_equal 100_000_000, SheetKit::Limits::DEFAULT.max_elements
+    assert_equal 10_000_000, SheetKit::Limits::DEFAULT.max_shared_strings
     assert(SheetKit::Limits.none.to_h.values.all?(&:nil?))
   end
 
