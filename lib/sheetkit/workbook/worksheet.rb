@@ -9,12 +9,13 @@ module SheetKit
     #
     # Rows come in file order and must increase; cells are sorted within a
     # row and a column stored twice is invalid. A missing r attribute
-    # continues from the previous row or cell. Numbers stay :number until
-    # number formats are read (M3).
+    # continues from the previous row or cell. A number under a date or
+    # time format is a date, a time or a date-time (Serial).
     class Worksheet
       Metadata = Struct.new(:merged_ranges, :hidden_columns, keyword_init: true)
 
-      def initialize(package, part, strings:, styles:, limits:, clock:, source_label:)
+      def initialize(package, part, strings:, styles:, limits:, clock:, source_label:, date1904: false)
+        @date1904 = date1904
         @package = package
         @part = part
         @strings = strings
@@ -32,7 +33,7 @@ module SheetKit
         rescue Exception => e # rubocop:disable Lint/RescueException
           raise XML::Parser::Passthrough, e
         end
-        parse(RowsHandler.new(strings: @strings, styles: @styles, **context, emit: emit))
+        parse(RowsHandler.new(strings: @strings, styles: @styles, date1904: @date1904, **context, emit: emit))
       end
 
       def metadata
@@ -137,8 +138,9 @@ module SheetKit
           end
         end
 
-        def initialize(strings:, styles:, emit:, **context)
+        def initialize(strings:, styles:, emit:, date1904: false, **context)
           super(**context)
+          @date1904 = date1904
           @strings = strings
           @styles = styles
           @emit = emit
@@ -270,10 +272,11 @@ module SheetKit
         # The cell's reference text is made only for errors and formulas.
         def build(cell)
           row = @row[:number]
-          attributes = value(cell, row)
+          code = number_format(cell[:style], row)
+          attributes = value(cell, row, code)
           attributes[:row] = row
           attributes[:column] = cell[:column]
-          attributes[:number_format] = number_format(cell[:style], row)
+          attributes[:number_format] = code
           attributes.merge!(formula(cell, row)) if cell[:formula] || !@coverings.empty?
           Cell.new(**attributes)
         end
@@ -337,7 +340,7 @@ module SheetKit
           { formula_type: :array, array_formula_range: found.range }
         end
 
-        def value(cell, row)
+        def value(cell, row, code)
           stored = cell[:value]
           case cell[:type]
           when "s" then shared_string(stored, row)
@@ -348,7 +351,7 @@ module SheetKit
           when "b" then boolean(stored, row)
           when "e" then stored ? { kind: :error, value: stored, raw_value: stored } : empty
           when "d" then iso(stored)
-          when nil, "n" then number(stored, row)
+          when nil, "n" then number(stored, row, code)
           else invalid("The cell type is not valid", row: row, reference: reference)
           end
         end
@@ -379,7 +382,7 @@ module SheetKit
           { kind: :boolean, value: value, raw_value: stored }
         end
 
-        def number(stored, row)
+        def number(stored, row, code)
           return empty if stored.nil?
 
           text = stored.strip
@@ -388,6 +391,11 @@ module SheetKit
           invalid("A number is not valid", row: row, reference: reference) unless NUMBER.match?(text)
           value = INTEGER.match?(text) ? Integer(text, 10) : Float(text)
           invalid("A number is not finite", row: row, reference: reference) unless value.is_a?(Integer) || value.finite?
+
+          format = NumberFormat.for(code)
+          if format && (format.date? || format.time?) && (typed = Serial.type(text, format, date1904: @date1904))
+            return { kind: typed[0], value: typed[1], raw_value: stored, elapsed: typed[0] == :time && format.elapsed? }
+          end
 
           { kind: :number, value: value, raw_value: stored }
         end

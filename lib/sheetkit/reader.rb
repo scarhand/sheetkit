@@ -120,7 +120,8 @@ module SheetKit
         context = { limits: @limits, clock: clock, source_label: source_label }
         strings = styles && info.shared_strings_part && Workbook::SharedStrings.read(package, info.shared_strings_part, **context)
         formats = styles && info.styles_part && Workbook::Styles.read(package, info.styles_part, **context)
-        yield Workbook::Worksheet.new(package, entry.target, strings: strings || nil, styles: formats || nil, **context)
+        yield Workbook::Worksheet.new(package, entry.target, strings: strings || nil, styles: formats || nil,
+                                                          date1904: info.date1904, **context)
       end
     end
 

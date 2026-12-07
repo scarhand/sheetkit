@@ -108,7 +108,7 @@ class WorkbookTest < Minitest::Test
 
     assert_equal [100, 57.5, 1.5e-5, -3, true, false, "#DIV/0!"], cells.map(&:value)
     assert_equal %i[number number number number boolean boolean error], cells.map(&:kind)
-    assert_equal ["100", "57.5", "1.5E-5", "-3", "TRUE", "FALSE", "#DIV/0!"], cells.map(&:to_s)
+    assert_equal ["100", "57.5", "0.000015", "-3", "TRUE", "FALSE", "#DIV/0!"], cells.map(&:to_s)
     assert_equal "1.5E-5", cells[2].raw_value
     assert_kind_of Integer, cells[0].value
   end
@@ -235,7 +235,7 @@ class WorkbookTest < Minitest::Test
     cells = reader_of({ "Log" => data }, styles: styles).each_row.first.cells
 
     assert_equal ["General", "yyyy-mm-dd", "mmss.0", "[h]:mm:ss", nil, "0%", "General"], cells.map(&:number_format)
-    assert_equal [:number] * 7, cells.map(&:kind)
+    assert_equal %i[number date date_time time number number number], cells.map(&:kind)
   end
 
   def test_styles_that_do_not_exist

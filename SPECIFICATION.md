@@ -201,9 +201,9 @@ cell.to_s                   # canonical text (section 6.5)
 
 ### 6.5 Number formats and canonical text
 
-The number format decides only whether a number is a date, a time or both, whether it is a percentage, and how `to_s` shows it. It never changes `value`. Number formats are read in M3; until then cells are `:number` and shown as stored.
+The number format decides only whether a number is a date, a time or both, whether it is a percentage, and how `to_s` shows it. It never changes `value`.
 
-**Built-in formats** (ECMA-376 Part 1, 18.8.30; to be checked against the standard in M3, with a test for each id):
+**Built-in formats** (ECMA-376 Part 1, 18.8.30, the "All Languages" table: 0 `General`, 1 `0`, 2 `0.00`, 3 `#,##0`, 4 `#,##0.00`, 9 `0%`, 10 `0.00%`, 11 `0.00E+00`, 12 `# ?/?`, 13 `# ??/??`, 14 `mm-dd-yy`, 15 `d-mmm-yy`, 16 `d-mmm`, 17 `mmm-yy`, 18 `h:mm AM/PM`, 19 `h:mm:ss AM/PM`, 20 `h:mm`, 21 `h:mm:ss`, 22 `m/d/yy h:mm`, 37 `#,##0 ;(#,##0)`, 38 `#,##0 ;[Red](#,##0)`, 39 `#,##0.00;(#,##0.00)`, 40 `#,##0.00;[Red](#,##0.00)`, 45 `mm:ss`, 46 `[h]:mm:ss`, 47 `mmss.0`, 48 `##0.0E+0`, 49 `@`; checked in M3, with a test for each id. `cell.number_format` is the code. Ids the standard leaves to the application's language, such as 27 to 36 and 50 to 81, have no code unless the styles part gives one):
 
 | Ids | Meaning |
 |---|---|
@@ -235,7 +235,7 @@ A custom format in the styles part (`numFmt`) wins over the built-in meaning of 
 **`to_s`** is canonical, never locale-dependent, and never shows less than the file stores:
 
 - Strings as stored. Booleans `TRUE` and `FALSE`. Errors as stored.
-- Numbers: the stored text as a plain decimal, from `BigDecimal(raw_value)`: no exponent, no thousands separators, no trailing zeros after the point and no trailing point, `-0` as `0` (`57.5`, `100`, `0.30000000000000004`, `1.5E-5` as `0.000015`).
+- Numbers: the stored text as a plain decimal, computed exactly from the text, as `BigDecimal(raw_value)` would be: no exponent, no thousands separators, no trailing zeros after the point and no trailing point, `-0` as `0` (`57.5`, `100`, `0.30000000000000004`, `1.5E-5` as `0.000015`).
 - Percentages: the stored value times 100, computed in decimal from the stored text, then `%` (`0.85` is `85%`, `0.075` is `7.5%`).
 - Dates `2026-11-16`. Date-times as `WallTime#to_s`.
 - Times, by the format's largest unit:

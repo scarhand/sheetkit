@@ -67,21 +67,31 @@ module SheetKit
       kind == :empty
     end
 
-    # Canonical text (SPECIFICATION.md, section 6.5). Number formats arrive
-    # in milestone M3; until then a number is shown as stored.
+    # Canonical text (SPECIFICATION.md, section 6.5): never
+    # locale-dependent, and never less than the file stores.
     def to_s
       case kind
       when :empty then ""
       when :string, :error then value
       when :boolean then value ? "TRUE" : "FALSE"
+      when :number then number_text
       when :date then value.iso8601
       when :date_time then value.to_s
-      else raw_value.to_s
+      when :time then Duration.text(value, NumberFormat.for(number_format))
       end
     end
 
     def inspect
       "#<#{self.class.name} #{reference} #{kind}>"
+    end
+
+    private
+
+    def number_text
+      format = NumberFormat.for(number_format)
+      return "#{Decimal.plain(raw_value, shift: 2)}%" if format&.percent?
+
+      Decimal.plain(raw_value)
     end
   end
 end
