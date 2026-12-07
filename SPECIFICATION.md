@@ -1,6 +1,6 @@
 # SheetKit — Project Specification
 
-**Status:** Approved by the maintainer on 2026-12-07
+**Status:** Approved by the maintainer on 2026-12-07, and amended the same day after a review (findings on PR #1)
 **Project type:** Read-only Ruby library for spreadsheet files: CSV, TSV, `.xlsx` and `.xlsm`
 **Gem name:** `sheetkit` (free on RubyGems on 2026-12-07)
 **Ruby namespace / require path:** `SheetKit` / `require "sheetkit"`
@@ -24,23 +24,24 @@ The library must not create, modify, rewrite, repair, calculate or recalculate s
 ## 2. Goals
 
 - Read CSV and TSV, and Office Open XML workbooks (`.xlsx`, `.xlsm`, and their templates `.xltx`, `.xltm`).
-- Stream: memory use must not grow with the number of rows unless the caller keeps them. (A workbook's shared-string table is held in memory, within a limit.)
-- Treat every file as untrusted input: no network access, no files written, no macros or external content read, no DTD entities, and enforced limits on size, compression ratio, rows, columns, text and time.
+- Stream: memory use must not grow with the number of rows unless the caller keeps them. A workbook's shared-string table is held in memory, within limits. Nothing is allocated from what a file claims about its own size (a `<dimension>` element, a directory's sizes).
+- Treat every file as untrusted input: no network access, no files written except one temporary copy (section 6.1), no macros or external content read, no DTDs, and enforced limits on size, compression ratio, rows, columns, cells, text and time.
 - Keep the value exactly as stored next to every typed value.
 - Never compute, estimate or fill in a value the file does not hold. A formula's saved result is used as stored; a formula without one has no value.
-- Never lose precision through formatting: a time stored to the second keeps its seconds, whatever the number format shows.
+- Never lose what the file stores through formatting: a time stored to the second keeps its seconds, and a date stored with a time keeps the time, whatever the number format shows.
 - Raise useful, explicit exceptions that say which part of the file and which row or cell.
-- Few runtime dependencies: Nokogiri (SAX), rubyzip and csv.
+- Few runtime dependencies: Nokogiri (SAX), rubyzip and csv. Only `SheetKit::Error` subclasses escape, plus `ArgumentError` for bad arguments (section 9).
 
 ## 3. Non-goals
 
 - Writing or editing spreadsheets.
 - Evaluating formulas. A later milestone may add an opt-in, allow-listed evaluator (decision 5, section 13); it is not part of 0.1.
 - Reproducing Excel's display exactly, including locale-dependent formats (section 6.5).
-- Legacy `.xls` (BIFF), binary `.xlsb`, OpenDocument `.ods`, Apple Numbers. They are recognised and refused with a reason (section 7).
+- Legacy `.xls` (BIFF), binary `.xlsb`, OpenDocument `.ods`, Apple Numbers, add-ins (`.xlam`). They are recognised and refused with a reason (section 7).
 - Password-protected (encrypted) workbooks: recognised and refused.
 - Charts, pivot tables, images, comments and notes, data validation, conditional formatting, styles other than number formats, hyperlinks, defined names.
 - Guessing the meaning of CSV text: dates, decimal commas and units in a CSV stay text.
+- Copying a merged range's value into the cells it covers. Merged ranges are reported (section 6.2), never filled in.
 
 ## 4. Reference material
 
@@ -56,18 +57,24 @@ Four layers, each usable on its own.
 
 ### 5.1 Source and format detection
 
-- Reads the first bytes of the source to decide its format: a ZIP container, an OLE compound file (legacy `.xls`, or an encrypted workbook), or text.
-- The file name is never trusted; `format:` may be passed to skip detection (section 6.1).
+- Reads the first 8 KB of the source and checks, in this order (section 7):
+  1. ZIP and OLE compound-file signatures;
+  2. other known binary signatures (PDF, gzip, PNG, JPEG, GIF, FIT), which are refused;
+  3. byte-order marks: UTF-8, UTF-16 LE and BE are text; UTF-32 is refused;
+  4. NUL bytes, which mark binary data and are refused;
+  5. anything else is text.
+- The file name is never trusted. `format:` chooses how a source is read, but never makes SheetKit read a file as something it is not (section 6.1).
 
 ### 5.2 Package layer (workbooks)
 
-- Opens the ZIP container from its central directory. Entry names are never used as file-system paths; nothing is extracted to disk.
+- Reads the entry count from the end-of-central-directory record (and its ZIP64 form) before rubyzip builds its list of entries, then opens the ZIP container from its central directory. Entry names are never used as file-system paths; nothing is extracted to disk.
 - Reads only the parts it needs, found through the package relationships: `[Content_Types].xml`, `_rels/.rels`, the workbook part and its relationships, the shared-string table, the styles part and the requested worksheet (section 8).
 - Inflates each part as a stream, counting the bytes actually produced, whatever the directory claims.
+- rubyzip is kept for reading the directory and inflating; its global settings (`Zip.*`) are never changed.
 
 ### 5.3 SpreadsheetML layer
 
-- Nokogiri SAX over each part.
+- Nokogiri SAX over each part, by local element name, so the transitional and strict namespaces read the same.
 - Workbook: sheets in workbook order (name, state, relationship), and the date system (`workbookPr/@date1904`).
 - Shared strings: the text of each item, joining rich-text runs and leaving out phonetic runs (`rPh`).
 - Styles: each cell format's number format id, and the custom number formats.
@@ -91,14 +98,20 @@ reader.each_row("Log") do |row|
   row.number                  # 1-based, as in the file
   row.cells.map(&:to_s)       # ["2026-11-16", "Back squat", "5", "100", "1:32"]
 end
+reader.close
 ```
 
-- `Reader.new(source, format: nil, close_io: false, source_label: nil, limits: Limits::DEFAULT, csv: {})`. `source` is a path, a `Pathname` or an IO-like object that responds to `read`. `format:` is `:xlsx`, `:xlsm`, `:csv` or `:tsv`, or `nil` to detect it. `csv:` holds the delimited-text options of section 6.6.
+- `Reader.new(source, format: nil, close_io: false, source_label: nil, limits: Limits::DEFAULT, csv: {})`.
+  - `source` is a path, a `Pathname` or an IO-like object that responds to `read`.
+  - `limits:` is a `Limits` or a Hash of its keywords (missing keys keep their defaults).
+  - `csv:` takes `encoding:`, `col_sep:` and `row_sep:` (section 6.6); any other key raises `ArgumentError`.
+  - `format:` is `:xlsx`, `:xlsm`, `:csv`, `:tsv` or `nil`. With `nil` the format is detected (section 5.1). `:csv` and `:tsv` read text and choose how it is split, but a source with a ZIP, OLE or known binary signature, or NUL bytes, is still refused as section 7 says. `:xlsx` and `:xlsm` require a ZIP workbook; another source, or a workbook of the other kind, raises `UnsupportedFormatError`.
+- `format` is `:xlsx` or `:xlsm` for workbooks by their content type, `:tsv` when it was passed, and `:csv` for all other text, whatever its delimiter.
 - `sheets` lists the worksheets in workbook order, hidden ones included (`state` is `:visible`, `:hidden` or `:very_hidden`). Chart sheets, dialog sheets and macro sheets are not listed. A CSV or TSV source has one sheet, named by `source_label` or `nil`.
-- `each_row(sheet = 0)` takes a `Sheet`, its index or its name, streams that sheet's rows, and returns an Enumerator without a block. An unknown sheet raises `SheetNotFoundError`.
-- Rows are yielded in file order. Rows the file leaves out are not yielded: `row.number` shows the gap. A row the file writes without any cell is yielded with no cells.
-- Seekable sources can be read again. A non-seekable IO is copied to a `Tempfile` (counted against `max_bytes`) when it holds a workbook, because a ZIP is read from its central directory at the end; delimited text from a non-seekable IO can be read once, and a second pass raises `Error`.
-- Caller-owned IO is closed only with `close_io: true`.
+- `each_row(sheet = 0)` takes a `Sheet`, its index in `sheets`, or its name, streams that sheet's rows, and returns an Enumerator without a block. A name matches exactly first, then without regard to case, as Excel compares sheet names. An unknown sheet raises `SheetNotFoundError`.
+- Every source can be read again. A path is opened and closed by each pass. A seekable IO is read from its position at construction on every pass. A non-seekable IO is copied to a `Tempfile` on first use (counted against `max_bytes`), because a ZIP is read from its central directory at the end and `format`, `sheets` and `each_row` each read the source.
+- `close` removes that copy and, with `close_io: true`, closes the caller's IO; caller-owned IO is never closed otherwise (a non-seekable one is closed once copied, with `close_io: true`).
+- A pass closes what it opened when its block returns, raises or breaks, including when an internal enumerator stops early (`each_row.first`). An external enumerator (`each_row.next`) that is abandoned keeps its pass open until it is garbage-collected; call `close` to clean up.
 - Time spent in the caller's block does not count towards `max_seconds`.
 
 ### 6.2 Sheets
@@ -106,111 +119,197 @@ end
 ```ruby
 sheet = reader.sheets.first
 sheet.name             # "Log"
-sheet.index            # 0, position in the workbook
+sheet.index            # 0, position in reader.sheets
 sheet.state            # :visible, :hidden or :very_hidden
 sheet.hidden?          # state != :visible
 sheet.merged_ranges    # ["A2:A6", ...], read on first use (a second pass over the sheet)
 sheet.hidden_columns   # [3, 4], 0-based
 ```
 
+A CSV or TSV sheet has no merged ranges and no hidden columns (`[]`).
+
 ### 6.3 Rows
 
 ```ruby
-row.number             # 7
+row.number             # 7, the row number the file gives (records for CSV)
 row.hidden?            # true when the file hides the row
-row.cells              # Array of Cell, from column A to the row's last stored cell; gaps are empty cells
-row[0]                 # first cell
-row["C"]               # cell in column C
-row.values             # cells' typed values
+row.cells              # the cells the file stores, in column order
+row.width              # last stored column + 1, or 0
+row[2]                 # the cell in column C: a stored cell, or an empty Cell
+row["C"]               # the same, by column letters
+row.dense              # cells from column A to the last stored one, gaps as empty Cells
+row.dense(5)           # the first 5 columns, gaps as empty Cells
+row.values             # dense.map(&:value)
 row.empty?             # no cell holds a value or a formula
 ```
+
+- `row.cells` is sparse: a stored cell at column XFD gives one `Cell`, not 16,384. Gap cells are made only when asked for through `row[]`, `dense` or `values`, and only up to the width asked for.
+- Cells are yielded sorted by column. A column stored twice in one row raises `InvalidFileError`.
+- Rows are yielded in file order. A row number that does not increase raises `InvalidFileError`. Rows the file leaves out are not yielded: `row.number` shows the gap. A row the file writes without any cell is yielded with no cells.
+- A missing `r` attribute continues from the previous row or cell, as ECMA-376 allows.
 
 ### 6.4 Cells
 
 ```ruby
-cell.reference         # "E7"
-cell.row               # 7
-cell.column            # 4, 0-based
-cell.kind              # :string, :number, :boolean, :date, :time, :date_time, :error or :empty
-cell.value             # typed value, nil when there is none
-cell.raw_value         # "0.00106481481481481", the text the file stores; nil when there is none
-cell.number_format     # "m:ss", the format code, or nil
-cell.formula           # "SUM(B2:B6)" when the cell holds a formula, else nil
-cell.formula?          # true when the cell holds a formula (including shared and array formulas)
-cell.cached?           # true when the file holds a value for the cell
-cell.missing_result?   # formula? && !cached?
-cell.elapsed?          # for :time, true for an elapsed format ([h], [m], [s]) or a time of a day or more
-cell.to_s              # canonical text (section 6.5)
+cell.reference              # "E7"
+cell.row                    # 7
+cell.column                 # 4, 0-based
+cell.kind                   # :string, :number, :boolean, :date, :time, :date_time, :error or :empty
+cell.value                  # typed value, nil when there is none
+cell.raw_value              # "0.00106481481481481", the value as stored; nil when there is none
+cell.number_format          # "m:ss", the format code, or nil
+cell.formula?               # true when the cell belongs to a formula (normal, shared, array or data table)
+cell.formula_type           # :normal, :shared, :array, :data_table, or nil
+cell.formula                # "SUM(B2:B6)" when the cell stores formula text, else nil
+cell.shared_formula_index   # the si of a shared formula, else nil
+cell.shared_formula         # the shared formula's text as its master cell stores it, else nil
+cell.shared_formula_master  # "B2", the master cell of a shared formula, else nil
+cell.array_formula_range    # "C2:C9" for every cell of an array formula's range, else nil
+cell.cached?                # true when the file stores a value for the cell
+cell.missing_result?        # formula? && !cached?
+cell.elapsed?               # true for a :time with an elapsed format ([h], [m], [s])
+cell.to_s                   # canonical text (section 6.5)
 ```
 
-Typing:
+**Values as stored.** `raw_value` is the text after XML decoding and after decoding `_xHHHH_` escapes (`_x000D_` is a carriage return; `_x005F_` is a literal underscore, so `_x005F_x0041_` stays `_x0041_`). For shared strings it is the item's text; for inline strings the joined runs. Every string and formula is held to `max_cell_bytes`.
 
-- **Strings** (`t="s"`, `t="inlineStr"`, `t="str"`): `String` in UTF-8, as stored; whitespace is kept.
+**Typing:**
+
+- **Strings** (`t="s"`, `t="inlineStr"`, `t="str"`): a `String` in UTF-8, as stored; whitespace is kept. A formula whose saved result is the empty string (`t="str"` with an empty `<v>`) is `:string` with value `""` and `cached?` true.
 - **Numbers**: `Integer` when the stored text is an integer, else `Float`. Callers that need exact decimals use `BigDecimal(cell.raw_value)`.
 - **Booleans** (`t="b"`): `true` or `false`.
 - **Errors** (`t="e"`): `kind` `:error`, `value` the error text (`"#DIV/0!"`).
-- **Dates and times**: a number whose number format is a date or time format (section 6.5), or an ISO 8601 value (`t="d"`):
-  - `:date`: a `Date`, when the format shows a date and no time.
-  - `:time`: a `Rational` number of seconds, when the format shows a time and no date. It is the time of day or an elapsed time (`[h]:mm`, `m:ss` for a lap); the format says which, and `cell.elapsed?` is true for elapsed formats (`[h]`, `[m]`, `[s]`) and for times of a day or more.
-  - `:date_time`: a `SheetKit::WallTime` (a `Date` and the seconds of the day as a `Rational`), when the format shows both. A spreadsheet stores no time zone, so no `Time` is made (decision 3, section 13).
-  - Seconds are the stored serial multiplied by 86,400, rounded to the millisecond to remove binary floating-point noise (0.0010648148148148 is 92 s, not 91.99999999999987 s). Nothing coarser is ever rounded away.
-  - The 1900 and 1904 date systems are both read. In the 1900 system, serial 60 is the non-existent 29 February 1900; such a cell has `kind` `:number` and `value` 60, never a guessed date.
-- **Formulas**: `formula` is the formula text the cell stores, without the leading `=`. A cell in a shared formula range that does not store the text has `formula?` true and `formula` nil, with `cell.shared_formula_index`; translating the shared formula is left to the caller (decision 6, section 13). A formula's typed value is its saved result; without one, `value` and `raw_value` are nil and `kind` is `:empty`.
-- **Empty**: a cell the file lists without a value or formula, and a gap between stored cells.
+- **ISO 8601 values** (`t="d"`): the text decides the kind, whatever the number format: a date (`2026-11-16`) is `:date`, a date and time without a zone is `:date_time`, a time without a date is `:time`. A value with a zone (`Z`, `+01:00`) or that is not valid ISO 8601 is kept as a `:string` with its text, so no zone is ever applied.
+- **Numbers shown as dates and times**: a number whose number format is a date or time format (section 6.5):
+  - The serial is computed exactly from the stored text: `Rational(raw_value)`, never through a `Float`.
+  - **Epochs.** In the 1900 date system, serials from 1 to below 60 count from 1899-12-31 (serial 1 is 1900-01-01), and serials from 61 count from 1899-12-30 (serial 61 is 1900-03-01). Serials from 60 to below 61 are the non-existent 29 February 1900. In the 1904 system, serial 0 is 1904-01-01.
+  - **Valid range for a date.** 1900 system: at least 1, below 60 or from 61, and below 2,958,466 (after 9999-12-31). 1904 system: at least 0 and below 2,957,004. A serial outside the range under a format that shows a date is `:number`, with its number and no guessed date.
+  - `:date`: a `Date`, when the format shows a date and no time and the serial has no fraction.
+  - `:date_time`: a `SheetKit::WallTime`, when the format shows a date and a time, when it shows only a date but the serial has a fraction (as `NOW()` saved under `yyyy-mm-dd`), and when a non-elapsed time format holds a serial of 1 or more (a date with a time, shown only as its time). A spreadsheet stores no time zone, so no `Time` is made (decision 3).
+  - `:time`: a `Rational` number of seconds, for a time format without a date: an elapsed format (`[h]:mm`, `[mm]:ss`, `[s]`) with any serial of 0 or more, or a non-elapsed format (`h:mm`, `m:ss`) with a serial from 0 to below 1. `elapsed?` is true for the elapsed formats only. A negative serial under a time or date format is `:number`.
+  - **Seconds.** `seconds = serial * 86_400`, rounded to the nearest millisecond with ties to even (`Rational#round(3, half: :even)`), to remove the binary noise of a stored double (0.00106481481481481 is 92 s). Nothing coarser is ever rounded away.
+  - **Roll-over.** A `:date_time` whose seconds round to 86,400 moves to 0 s on the next day. A non-elapsed `:time` whose seconds round to 86,400 keeps 86,400 s and is shown `24:00:00`; it never wraps to 0.
+- **`SheetKit::WallTime`**: an immutable value with `date` (a `Date`) and `seconds` (a `Rational` from 0 to below 86,400); `to_s` is ISO 8601 without a zone (`2026-11-16T07:30:00`, with `.250` when there are milliseconds); `==`, `eql?`, `hash` and `<=>` compare the date, then the seconds.
+- **Formulas**:
+  - `formula` is the text the cell stores in `<f>`, without a leading `=`, after the decoding above.
+  - A shared formula's master stores the text; its other cells store only the index. Every cell of a shared formula gets `formula_type` `:shared`, `shared_formula_index` and, once the master has been read (Excel writes it first), `shared_formula` and `shared_formula_master`. References in `shared_formula` are as the master wrote them; translating them is left to the caller (decision 6).
+  - An array formula's anchor stores the text and the range (`ref`). Every cell of the range gets `formula_type` `:array` and `array_formula_range`; only the anchor has `formula`.
+  - A data table (`t="dataTable"`) gives `formula_type` `:data_table` and no `formula`.
+  - A formula's typed value is its saved result. Without one, `value` and `raw_value` are nil and `kind` is `:empty`.
+- **`cached?`** is true when the file stores a value for the cell, with or without a formula; false for empty cells and formulas without a saved result.
+- **Empty**: a cell the file lists without a value or formula, and a gap cell from `row[]` or `dense`.
 
 ### 6.5 Number formats and canonical text
 
-The number format decides only whether a number is a date, a time or both, and how `to_s` shows it. It never changes `value`.
+The number format decides only whether a number is a date, a time or both, whether it is a percentage, and how `to_s` shows it. It never changes `value`. Number formats are read in M3; until then cells are `:number` and shown as stored.
 
-- The built-in formats are taken from ECMA-376 Part 1, 18.8.30. Formats 14 to 22 and 45 to 47 are dates or times. Ids that ECMA-376 leaves to the application or locale are read as plain numbers unless the styles part defines them with a format code; such a cell keeps its number and is never guessed to be a date.
-- A custom format is read from its first section, ignoring quoted text, escaped characters and bracketed colours, conditions and locales, but not the elapsed codes `[h]`, `[m]` and `[s]`. It is a date format if it has `y` or `d`, or an `m` that is not a minute; a time format if it has `h`, `s`, an elapsed code, or `AM/PM`. An `m` directly after `h` or before `s` is a minute.
-- `to_s` is canonical, never locale-dependent, and never shows less than the file stores:
-  - Strings as stored. Booleans `TRUE` and `FALSE`. Errors as stored.
-  - Numbers in the shortest form that reads back as the same value (`57.5`, `100`, `0.1`), never in exponent form for values written with fewer than 16 digits, and without thousands separators. A percent format shows the value times 100 with `%` (`85%`), the one format whose symbol changes the meaning.
-  - Dates `2026-11-16`. Date-times `2026-11-16T07:30:00`.
-  - Times `h:mm:ss`, `m:ss` when the format shows no hours and the value is under an hour, and fractions of a second when the format or the value has them: `1:32`, `1:31:40`, `0:45.3`. Elapsed times keep every hour (`26:15:00`).
-  - Empty cells, and formulas without a saved result, are `""`.
+**Built-in formats** (ECMA-376 Part 1, 18.8.30; to be checked against the standard in M3, with a test for each id):
+
+| Ids | Meaning |
+|---|---|
+| 0 | General |
+| 1–4, 11–13, 37–40, 48 | numbers |
+| 9, 10 | percentages |
+| 14–17 | dates |
+| 18–21 | times |
+| 22 | date and time |
+| 45, 47 | times (`mm:ss`, `mmss.0`) |
+| 46 | elapsed time (`[h]:mm:ss`) |
+| 49 | text (`@`) |
+| any other id without a format code in the styles part (5–8, 23–36, 41–44, 50 and up are left to applications and locales) | numbers, never guessed to be dates |
+
+A custom format in the styles part (`numFmt`) wins over the built-in meaning of its id.
+
+**Custom formats** are tokenised before they are read:
+
+- Sections are split on `;` outside quotes and escapes; only the first section decides the kind.
+- Literals are skipped: quoted text (`"kg"`), an escaped character (`\x`), a padding code with its character (`_x`), and a fill code with its character (`*x`).
+- Brackets: `[h]`, `[hh]`, `[m]`, `[mm]`, `[s]` and `[ss]` are elapsed time codes. `[$-F800]` (the system's long date) is a date and `[$-F400]` (the system's time) a time. Other brackets (colours, conditions, currencies and locales such as `[$€-413]`, `[DBNum1]`) are skipped.
+- `General` (any case) is the general format, and its letters are not codes. `E+`, `E-`, `e+` and `e-` are scientific notation, not dates.
+- Date codes: `y`, `e` (year), `g`, `gg`, `ggg` (era), `b`, `bb`, `bbbb` (Buddhist year), `d`, and `m` when it is a month.
+- Time codes: `h`, `s`, an elapsed code, `AM/PM`, `A/P`, and `m` when it is a minute.
+- `m` and `mm` are minutes when the nearest preceding date or time code is `h`, `hh` or an elapsed hour, or the next one is `s`, `ss` or an elapsed second, skipping separators and literals; otherwise months. `mmm` and longer are always months.
+- A section with a date code shows a date; with a time code, a time; with both, both.
+- A percentage: ids 9 and 10, or a `%` in the first section outside quotes, escapes and brackets.
+
+**`to_s`** is canonical, never locale-dependent, and never shows less than the file stores:
+
+- Strings as stored. Booleans `TRUE` and `FALSE`. Errors as stored.
+- Numbers: the stored text as a plain decimal, from `BigDecimal(raw_value)`: no exponent, no thousands separators, no trailing zeros after the point and no trailing point, `-0` as `0` (`57.5`, `100`, `0.30000000000000004`, `1.5E-5` as `0.000015`).
+- Percentages: the stored value times 100, computed in decimal from the stored text, then `%` (`0.85` is `85%`, `0.075` is `7.5%`).
+- Dates `2026-11-16`. Date-times as `WallTime#to_s`.
+- Times, by the format's largest unit:
+  - hours (`h`, `[h]`), or no unit larger than minutes but a value of an hour or more: `h:mm:ss`, with every elapsed hour (`26:15:00`);
+  - elapsed minutes (`[m]`, `[mm]`): total minutes, `m:ss` (`75:00`);
+  - elapsed seconds (`[s]`, `[ss]`): total seconds (`4500`);
+  - otherwise `m:ss` (`1:32`, `0:45`).
+- Fractions of a second: as many digits as the format shows after the seconds (`ss.00` shows `0:45.30`), or more when the value has them, at most 3, with trailing zeros beyond the format's digits trimmed (`m:ss` with 45.3 s is `0:45.3`).
+- Empty cells, and formulas without a saved result, are `""`.
 
 ### 6.6 CSV and TSV
 
-- **Encoding**: a UTF-8 byte-order mark means UTF-8; a UTF-16 mark means UTF-16 LE or BE (spreadsheet apps write "Unicode text" this way). Without a mark, text that is valid UTF-8 is UTF-8, and anything else is Windows-1252. `csv: { encoding: "ISO-8859-1" }` overrides this. Text is returned in UTF-8; bytes that are not valid in the chosen encoding raise `InvalidFileError`.
-- **Delimiter**: `:tsv` uses tabs. For `:csv`, or detected text, the delimiter is the one of comma, semicolon, tab and vertical bar that splits the first 20 non-empty lines (outside quotes) into the most consistent number of fields, and comma when none does. Spreadsheet apps in many European locales write semicolons. `csv: { col_sep: ";" }` overrides it (decision 2, section 13).
-- **Quotes** follow RFC 4180; a quote inside an unquoted field is kept as text, as many exporters write it. Line ends may be CRLF, LF or CR.
-- **Values**: every cell is a `:string`, or `:empty` when the field is empty. Nothing is converted.
+- **Encoding**:
+  - A UTF-8 byte-order mark means UTF-8; a UTF-16 mark means UTF-16 LE or BE (spreadsheet apps write "Unicode text" this way). The mark is not part of the text. UTF-32 is refused (section 5.1).
+  - Without a mark, the first byte that is not ASCII decides, wherever it is: a valid UTF-8 sequence there means UTF-8, anything else Windows-1252. The decision never needs the whole file in memory.
+  - `csv: { encoding: "ISO-8859-1" }` decides instead. A byte-order mark of that encoding is removed; any other leading bytes are text.
+  - Text is returned in UTF-8. A byte that is not valid in the chosen encoding, including the five bytes Windows-1252 leaves undefined (0x81, 0x8D, 0x8F, 0x90, 0x9D), raises `InvalidFileError` with its line.
+- **Row separator**: the first line end in the first 64 KB of text, CRLF, LF or CR; LF when there is none. `csv: { row_sep: "\r\n" }` decides instead.
+- **Delimiter**: tabs for `:tsv`. Otherwise the candidates are comma, semicolon, tab and vertical bar, tried on the first 20 non-empty physical lines of the first 64 KB of text (a quoted line end may split a record across lines; the sample does not join them). For each candidate, each line's field count is counted outside double quotes; the candidate's modal count must be at least 2, and its score is the share of lines with that count. The highest score wins; a tie goes to semicolon, then tab, comma and bar. A higher field count does not break ties, because a semicolon file with decimal commas (`57,5;60,0`) splits more often on commas. Comma when no candidate qualifies, as for a single column. `csv: { col_sep: ";" }` decides instead (decision 2).
+- **Quotes**: Ruby's `csv` with `quote_char: '"'` and `liberal_parsing: true`, and `max_field_size` set to `max_cell_bytes`. Quotes follow RFC 4180; a quote inside an unquoted field (`5" box`) is kept as text. A quoted field that is never closed raises `InvalidFileError` with the row where it starts, or `LimitExceededError` (`:max_cell_bytes`) as soon as it grows past that limit.
+- **Records**: `row.number` counts records, from 1, so a quoted line end does not advance it. A blank line is a row with no cells. An empty field and a quoted empty string (`""`) are both `:empty` cells.
+- **Values**: every other field is a `:string` with its text. Nothing is converted.
+- **Limits**: `max_rows`, `max_columns`, `max_cells` and `max_cell_bytes` apply to delimited text as to sheets.
 
 ## 7. Recognised formats and refusals
 
 | Input | Result |
 |---|---|
-| ZIP with a SpreadsheetML workbook (`.xlsx`, `.xltx`) | `:xlsx` |
+| ZIP whose main part is a SpreadsheetML workbook (`.xlsx`, `.xltx`) | `:xlsx` |
 | The same, macro-enabled (`.xlsm`, `.xltm`) | `:xlsm`; the macros are never read |
 | ZIP with a binary workbook (`.xlsb`) | `UnsupportedFormatError`, `reason: :xlsb` |
-| ZIP with an OpenDocument spreadsheet | `UnsupportedFormatError`, `reason: :ods` |
+| ZIP with an add-in (`.xlam`), or another OOXML document (`.docx`, `.pptx`) | `UnsupportedFormatError`, `reason: :not_a_spreadsheet` |
+| ZIP with an OpenDocument spreadsheet (`mimetype` entry) | `UnsupportedFormatError`, `reason: :ods` |
+| ZIP with an Apple Numbers document (`Index/Document.iwa` or `Index.zip`) | `UnsupportedFormatError`, `reason: :numbers` |
 | Any other ZIP | `UnsupportedFormatError`, `reason: :not_a_spreadsheet` |
 | OLE compound file holding an encrypted OOXML package | `UnsupportedFormatError`, `reason: :encrypted` |
 | Other OLE compound files (`.xls`) | `UnsupportedFormatError`, `reason: :xls` |
-| Text | `:csv` (or `:tsv` when passed) |
-| Anything else (binary, or NUL bytes in the first 8 KB) | `UnsupportedFormatError`, `reason: :not_a_spreadsheet` |
+| PDF, gzip, PNG, JPEG, GIF and FIT signatures, a UTF-32 byte-order mark, or NUL bytes in the first 8 KB without a UTF-16 mark | `UnsupportedFormatError`, `reason: :not_a_spreadsheet` |
+| Other text | `:csv` (or `:tsv` when passed) |
 
-Workbooks: strict (raise) on a damaged ZIP, a missing workbook part, XML that is not well-formed in a part that is read, an unsafe construct (section 8) or a crossed limit. Lenient (keep reading) on unknown elements and attributes, a missing shared-string or styles part (cells that refer to them raise `InvalidFileError` only if they are read), cells out of column order, and a missing `r` attribute on rows or cells (positions continue from the previous one).
+The main part is found through the package's `officeDocument` relationship (transitional or strict) and told apart by its content type in `[Content_Types].xml`:
+
+| Content type | Result |
+|---|---|
+| `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml`, `…spreadsheetml.template.main+xml` | `:xlsx` |
+| `application/vnd.ms-excel.sheet.macroEnabled.main+xml`, `…template.macroEnabled.main+xml` | `:xlsm` |
+| `application/vnd.ms-excel.sheet.binary.macroEnabled.main` | `:xlsb` refusal |
+| `application/vnd.ms-excel.addin.macroEnabled.main+xml` and anything else | `:not_a_spreadsheet` refusal |
+
+Workbooks: strict (raise) on a damaged or truncated ZIP, a missing workbook part, XML that is not well-formed in a part that is read, an unsafe construct (section 8), a duplicate cell or a row out of order (section 6.3), or a crossed limit. Lenient (keep reading) on unknown elements and attributes, a missing shared-string or styles part (cells that refer to them raise `InvalidFileError` only if they are read), cells out of column order within a row (they are sorted), and a missing `r` attribute.
 
 ## 8. Security
 
 Files come from users and third parties. The reader must:
 
-- Never access the network, never write files except the `Tempfile` of section 6.1 (removed after reading), and never use a ZIP entry name as a path.
-- Read only the parts listed in section 5.2. Never open VBA projects (`vbaProject.bin`), macro sheets, external links, data connections, query tables, custom XML, embedded objects, ActiveX controls or printer settings, and never follow a relationship whose target is external (`TargetMode="External"`) or outside the package.
-- Accept only the stored and deflate compression methods, and refuse encrypted entries.
-- Raise `UnsafeContentError` on a DTD in any part read. SpreadsheetML never needs one.
+- Never access the network, never write files except the `Tempfile` of section 6.1 (removed by `close`, or when garbage-collected), and never use a ZIP entry name as a path.
+- Read only the parts listed in section 5.2. Never open VBA projects (`vbaProject.bin`), macro sheets, external links, data connections, query tables, custom XML, embedded objects, ActiveX controls or printer settings.
+- Resolve relationship targets as OPC does: relative to the source part's folder, or from the package root when they start with `/`; percent-encoded characters are decoded; `.` and `..` segments are applied. A target that leaves the package, has a URI scheme without `TargetMode="External"`, or is external, is never followed.
+- Compare part names without regard to case (OPC part names are case-insensitive) and refuse a directory that lists a name twice, in any case.
+- Read a part only when its central-directory entry and its local header agree on the name, compression method and encryption flag; when it uses the stored or deflate method; and when it is not encrypted. The parts read must not overlap in the file.
+- Raise `UnsafeContentError` on a DTD in any part read, found in the raw bytes before libxml2 sees them, in UTF-8 and UTF-16 parts alike. SpreadsheetML never needs one. Entities are never replaced.
 - Enforce `Limits` while reading:
-  - `max_bytes` (default 100 MB): bytes read from the source.
+  - `max_bytes` (default 100 MB): bytes read from the source; a seekable source of a larger size is refused before reading.
+  - `max_entries` (default 10,000): entries in the ZIP directory, from the end-of-central-directory record before the directory is read.
   - `max_part_bytes` (default 512 MB): bytes inflated from one part, counted as they are produced.
-  - `max_compression_ratio` (default 1,000): inflated bytes per compressed byte of a part, checked as it inflates.
-  - `max_entries` (default 10,000): entries in the ZIP directory.
+  - `max_total_bytes` (default 1 GB): bytes inflated in one pass over a workbook, all parts together (a second pass, such as `merged_ranges`, counts on its own).
+  - `max_compression_ratio` (default 1,000): bytes inflated from a part so far, divided by the part's compressed size from the central directory (at least 1), checked as it inflates once the part is over 1 MB.
+  - `max_depth` (default 64): XML element nesting in a part.
+  - `max_elements` (default 100,000,000): XML elements opened in one part.
+  - `max_shared_strings` (default 10,000,000): items in the shared-string table.
   - `max_shared_strings_bytes` (default 256 MB): text held from the shared-string table.
-  - `max_rows` (default 1,048,576) and `max_columns` (default 16,384): the largest row number and column, by reference, as Excel's own limits.
-  - `max_cells` (default 20,000,000): cells read from one sheet.
-  - `max_cell_bytes` (default 128 KB): text of one cell or CSV field (Excel allows 32,767 characters).
+  - `max_rows` (default 1,048,576) and `max_columns` (default 16,384): the largest row number and column, by reference, as Excel's own limits; for delimited text, records and fields.
+  - `max_cells` (default 20,000,000): cells stored in one sheet, or fields of delimited text, read in one pass. Gap cells made by `row[]` and `dense` are made only on request and are not counted.
+  - `max_cell_bytes` (default 128 KB): text of one cell value, inline string, shared-string item (as it is read, referenced or not), formula, sheet name or CSV field. Excel allows 32,767 characters.
   - `max_seconds` (default none): reading time on a monotonic clock, excluding the caller's block.
   - `nil` switches a limit off; `Limits.none` switches all off. Applications set tighter values for their own needs.
 - Never include cell content in exception messages; positions, part names and limits only.
@@ -218,30 +317,39 @@ Files come from users and third parties. The reader must:
 ## 9. Errors
 
 ```
-SheetKit::Error                base; source, part, row, column
-├── InvalidFileError           damaged ZIP, missing workbook part, malformed XML or CSV, bad encoding
+SheetKit::Error                base; source, part, line, column, row, reference
+├── InvalidFileError           damaged ZIP, missing workbook part, malformed XML or CSV, bad encoding,
+│                              duplicate cells, rows out of order
+├── TruncatedFileError         a ZIP without its end-of-central-directory record, or a part that ends early
 ├── UnsupportedFormatError     a recognised format this gem does not read; `reason`
-├── UnsafeContentError         a DTD, an encrypted entry, an unsupported compression method
+├── UnsafeContentError         a DTD, an encrypted ZIP entry, an unsupported compression method,
+│                              a local header that disagrees with its directory entry, overlapping parts
 ├── LimitExceededError         `limit` names the bound crossed
 └── SheetNotFoundError         no sheet with that index or name
 ```
+
+- `source` is the source label; `part` the workbook part (`xl/worksheets/sheet1.xml`); `line` and `column` the 1-based position in that part's XML, as in tcxkit and gpxkit; `row` the sheet row or CSV record; `reference` the cell (`E7`). Each is nil when unknown.
+- `UnsupportedFormatError#reason` is one of `:xls`, `:xlsb`, `:ods`, `:numbers`, `:encrypted` and `:not_a_spreadsheet`.
+- "Encrypted" means two things. A password-protected workbook is an OLE file around an encrypted package: a whole format SheetKit does not read (`UnsupportedFormatError`, `:encrypted`). An encrypted entry inside a ZIP is something no spreadsheet application writes: it is refused as unsafe (`UnsafeContentError`).
+- Errors of the libraries SheetKit uses never escape: `Zip::Error`, `Zlib::Error`, `Nokogiri::XML::SyntaxError`, `CSV::MalformedCSVError`, `EncodingError` and their subclasses become `InvalidFileError` (or `TruncatedFileError` where the input ended early). Only `ArgumentError` is raised for bad arguments.
 
 Names match fitkit, tcxkit and gpxkit where the meaning matches.
 
 ## 10. Testing
 
 - Minitest, no other development dependencies beyond rake.
-- Fixtures are synthetic and built in code (`test/support`): workbooks are written part by part with rubyzip, so each test shows the XML it reads. Never commit real spreadsheets; they hold names, dates and health data. Any checked-in binary fixture is documented in `test/fixtures/README.md`.
-- Cover each cell type, every built-in date and time format and representative custom ones, both date systems, the 29 February 1900 serial, shared strings with rich text and phonetic runs, shared and array formulas, formulas without saved results, hidden rows, columns and sheets, merged ranges, strict-namespace workbooks, and sheets with gaps and missing `r` attributes.
-- CSV and TSV: each encoding and byte-order mark, each delimiter, quoted delimiters and line ends, unbalanced quotes, and the Windows-1252 fallback.
-- Hostile inputs: ZIP bombs (high ratio, false directory sizes, many entries), encrypted entries, unknown compression methods, entry names with `..`, DTDs and entity expansion, external relationships, a workbook whose relationships point at a VBA project, huge rows and columns by reference, huge cells, truncated files, and FIT or image files passed by mistake.
+- Fixtures are synthetic and built in code (`test/support`): ZIP files are written byte by byte, so a test controls what the directory claims, and each test shows the XML it reads. Never commit real spreadsheets; they hold names, dates and health data. Any checked-in binary fixture is documented in `test/fixtures/README.md`.
+- Cover each cell type; every built-in format id; representative custom formats, including each token rule of section 6.5; both date systems, both epochs of the 1900 system, the 29 February 1900 serials, and serials at and past each end of the valid range; dates with fractions, non-elapsed times of a day or more, rounding to the next day, and negative serials; shared strings with rich text, phonetic runs and `_xHHHH_` escapes; shared, array and data-table formulas, formulas without saved results and empty saved strings; `t="d"` values with and without zones; hidden rows, columns and sheets; merged ranges; strict-namespace workbooks; sparse rows, gaps, cells out of order, duplicate cells, rows out of order and missing `r` attributes.
+- CSV and TSV: each encoding and byte-order mark, the first non-ASCII byte far into the file, characters split across reads, each delimiter and the ties of section 6.6, quoted delimiters and line ends, quotes in unquoted fields, unclosed quotes, blank lines and empty fields, and each limit.
+- Hostile inputs: ZIP bombs (high ratio, false directory sizes, many entries, many large parts), duplicate names in any case, local headers that disagree, overlapping parts, encrypted entries, unknown compression methods, entry names with `..`, relationship targets that leave the package, DTDs and entity expansion in UTF-8 and UTF-16 parts, deep nesting, external relationships, a workbook whose relationships point at a VBA project, huge rows and columns by reference, huge cells and shared strings, truncated files, and FIT, PDF or image files passed by mistake.
+- Every error raised by rubyzip, Zlib, Nokogiri, csv or Ruby's encodings on a bad file arrives as a `SheetKit::Error`.
 - Assert values, kinds, canonical text and error classes, not merely that reading succeeds.
 - Each bug fix gets a regression test.
 
 ## 11. Compatibility and packaging
 
-- Ruby 3.1+, CI on 3.1, 3.2, 3.3, 3.4 and 4.0.
-- Runtime dependencies: `nokogiri ~> 1.16`, `rubyzip ~> 3.0` and `csv ~> 3.2` (a bundled gem since Ruby 3.4).
+- Ruby 3.1+, CI on 3.1, 3.2, 3.3, 3.4 and 4.0, with read-only permissions, no persisted credentials and actions pinned to commits.
+- Runtime dependencies: `nokogiri ~> 1.18` (1.19 needs Ruby 3.2; Bundler picks it there), `rubyzip ~> 3.0` and `csv >= 3.2.3, < 4` (a bundled gem since Ruby 3.4; 3.2.3 added `max_field_size`).
 - Semantic versioning. Publish to RubyGems only after the maintainer approves a release.
 
 ## 12. Milestones
@@ -249,7 +357,7 @@ Names match fitkit, tcxkit and gpxkit where the meaning matches.
 - **M0 — Foundation** (this PR): specification, gem skeleton, CI.
 - **M1 — Safe sources and delimited text:** format detection and refusals, `Limits`, errors, the package layer's ZIP checks, CSV and TSV with encodings and delimiters.
 - **M2 — Workbooks:** sheets, shared strings, styles, rows and cells with their types, formulas and saved results, both date systems, hidden rows, columns and sheets, merged ranges.
-- **M3 — Number formats:** date and time detection, `to_s`, elapsed times.
+- **M3 — Number formats:** the built-in table checked against ECMA-376, the tokeniser, date and time detection, `WallTime`, percentages and `to_s`.
 - **M4 — Hardening and release:** quirks of real exporters (Excel, LibreOffice, Google Sheets, Numbers, and libraries such as openpyxl), reproduced synthetically; fuzz tests; a benchmark on a 100,000-row sheet; README examples verified; first release on approval.
 
 ## 13. Decisions (approved 2026-12-07)
@@ -259,5 +367,5 @@ Names match fitkit, tcxkit and gpxkit where the meaning matches.
 3. **Date-times without a time zone.** Decided: `SheetKit::WallTime` (date and seconds of the day), never a `Time`, so the gem never guesses a zone.
 4. **Canonical text instead of Excel's display.** Decided as in section 6.5: unambiguous and lossless, rather than locale-dependent and rounded.
 5. **Formula evaluation.** Decided: not in 0.1. A later opt-in evaluator may compute a formula without a saved result from an allow-list of functions over cells in the same workbook, never following external references, with limits; its results would be marked as computed by SheetKit, never as stored.
-6. **Shared formulas.** Decided: report the shared index and the master cell's text only; translating references is left to the caller, or to the evaluator of decision 5.
+6. **Shared formulas.** Decided: report the shared index, the master cell and the master's text; translating references is left to the caller, or to the evaluator of decision 5.
 7. **OpenDocument (`.ods`).** Decided: refused in 0.1, possibly added later in the same API.

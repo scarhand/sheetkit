@@ -23,8 +23,8 @@ Gem::Specification.new do |spec|
   end
   spec.require_paths = ["lib"]
 
-  spec.add_dependency "csv", "~> 3.2"
-  spec.add_dependency "nokogiri", "~> 1.16"
+  spec.add_dependency "csv", ">= 3.2.3", "< 4"
+  spec.add_dependency "nokogiri", "~> 1.18"
   spec.add_dependency "rubyzip", "~> 3.0"
   spec.add_development_dependency "minitest", ">= 5.0", "< 7.0"
   spec.add_development_dependency "rake", "~> 13.0"
