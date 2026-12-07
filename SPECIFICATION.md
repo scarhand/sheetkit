@@ -299,7 +299,7 @@ Files come from users and third parties. The reader must:
 - Raise `UnsafeContentError` on a DTD in any part read, found in the raw bytes before libxml2 sees them, in UTF-8 and UTF-16 parts alike. SpreadsheetML never needs one. Entities are never replaced.
 - Enforce `Limits` while reading:
   - `max_bytes` (default 100 MB): bytes read from the source; a seekable source of a larger size is refused before reading.
-  - `max_entries` (default 10,000): entries in the ZIP directory, from the end-of-central-directory record before the directory is read.
+  - `max_entries` (default 10,000): entries in the ZIP directory, from the end-of-central-directory record before the directory is read; also the relationships of one `.rels` part, and the `Default` and `Override` entries of `[Content_Types].xml`, kept while they are read.
   - `max_part_bytes` (default 512 MB): bytes inflated from one part, counted as they are produced.
   - `max_total_bytes` (default 1 GB): bytes inflated in one pass over a workbook, all parts together (a second pass, such as `merged_ranges`, counts on its own).
   - `max_compression_ratio` (default 1,000): bytes inflated from a part so far, divided by the part's compressed size from the central directory (at least 1), checked as it inflates once the part is over 1 MB.
@@ -310,7 +310,7 @@ Files come from users and third parties. The reader must:
   - `max_rows` (default 1,048,576) and `max_columns` (default 16,384): the largest row number and column, by reference, as Excel's own limits; for delimited text, records and fields.
   - `max_cells` (default 20,000,000): cells stored in one sheet, or fields of delimited text, read in one pass. Gap cells made by `row[]` and `dense` are made only on request and are not counted.
   - `max_cell_bytes` (default 128 KB): text of one cell value, inline string, shared-string item (as it is read, referenced or not), formula, sheet name or CSV field. Excel allows 32,767 characters.
-  - `max_seconds` (default none): reading time on a monotonic clock, excluding the caller's block.
+  - `max_seconds` (default none): reading time on a monotonic clock, excluding the caller's block; checked for each CSV record and every 4,096 XML elements.
   - `nil` switches a limit off; `Limits.none` switches all off. Applications set tighter values for their own needs.
 - Never include cell content in exception messages; positions, part names and limits only.
 
