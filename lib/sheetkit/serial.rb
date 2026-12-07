@@ -17,13 +17,14 @@ module SheetKit
     # The first serial after 9999-12-31.
     END_1900 = 2_958_466
     END_1904 = 2_957_004
+    LAST_DATE = Date.new(9999, 12, 31)
 
     module_function
 
-    # [kind, value] for text under format, or nil when it stays a :number:
-    # a negative serial, or a date outside the valid range.
-    def type(text, format, date1904:)
-      serial = Rational(text.strip)
+    # [kind, value] for serial (a Rational, exact from the stored text)
+    # under format, or nil when it stays a :number: a negative serial, or a
+    # date outside the valid range.
+    def type(serial, format, date1904:)
       return nil if serial.negative?
 
       if format.date?
@@ -34,8 +35,6 @@ module SheetKit
         # A date with a time, shown only as its time.
         date_value(serial, date1904, time: true)
       end
-    rescue ArgumentError, ZeroDivisionError
-      nil
     end
 
     def date_value(serial, date1904, time:)
@@ -50,6 +49,8 @@ module SheetKit
       if seconds >= SECONDS_PER_DAY
         date += 1
         seconds -= SECONDS_PER_DAY
+        # Rounding up past 9999-12-31 leaves the valid range.
+        return nil if date > LAST_DATE
       end
       [:date_time, WallTime.new(date, seconds)]
     end

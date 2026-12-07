@@ -78,13 +78,27 @@ module SheetKit
       # Merged ranges and hidden columns, for Sheet#merged_ranges and
       # #hidden_columns. Cells are not read.
       class MetadataHandler < Base
-        attr_reader :merged_ranges, :hidden_columns
+        attr_reader :merged_ranges
 
         def initialize(**)
           super
           @merged_ranges = []
-          @hidden_columns = []
-          @columns = {}
+          @hidden_ranges = []
+        end
+
+        # 0-based, sorted: the hidden ranges merged once, so repeated or
+        # overlapping <col> elements cost nothing more.
+        def hidden_columns
+          columns = []
+          upto = 0
+          @hidden_ranges.sort.each do |first, last|
+            first = [first, upto + 1].max
+            next if last < first
+
+            columns.concat(((first - 1)..(last - 1)).to_a)
+            upto = last
+          end
+          columns
         end
 
         def start(name, attributes)
@@ -102,13 +116,8 @@ module SheetKit
           first = Integer(attributes["min"], 10)
           last = Integer(attributes["max"] || attributes["min"], 10)
           invalid("A column range is not valid") unless first.positive? && last >= first
-          ceiling = @limits.max_columns || 16_384
-          (first..[last, ceiling].min).each do |number|
-            next if @columns[number - 1]
-
-            @columns[number - 1] = true
-            @hidden_columns << (number - 1)
-          end
+          last = [last, @limits.max_columns || 16_384].min
+          @hidden_ranges << [first, last] if last >= first
         rescue ArgumentError, TypeError
           invalid("A column range is not valid")
         end
@@ -126,15 +135,64 @@ module SheetKit
         NUMBER = /\A[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?\z/
         INTEGER = /\A[+-]?\d+\z/
         ISO_DATE = /\A(\d{4})-(\d{2})-(\d{2})\z/
-        ISO_TIME = /(\d{2}):(\d{2})(?::(\d{2})(\.\d+)?)?/
+        ISO_TIME = /(\d{2}):(\d{2})(?::(\d{2})(\.\d{1,9})?)?/
         ISO_DATE_TIME = /\A(\d{4})-(\d{2})-(\d{2})T#{ISO_TIME}\z/
         ISO_TIME_ONLY = /\A#{ISO_TIME}\z/
         BOOLEANS = { "1" => true, "true" => true, "0" => false, "false" => false }.freeze
 
         # A formula that covers a range: an array formula or a data table.
-        Covering = Struct.new(:first, :last, :type, :range) do
-          def cover?(row, column)
-            row.between?(first[0], last[0]) && column.between?(first[1], last[1])
+        Covering = Struct.new(:first, :last, :type, :range)
+
+        # The ranges of the array formulas and data tables that reach the
+        # current row. A range starts at its anchor, and ranges may not
+        # overlap, so those reaching one row hold distinct columns: one
+        # lookup per cell, never more than 16,384 at once.
+        class Coverings
+          def initialize
+            @by_column = [] # sorted by first column
+            @by_end = [] # sorted by last row
+          end
+
+          def empty?
+            @by_column.empty?
+          end
+
+          # Drops the ranges that end before row.
+          def start_row(row)
+            while (covering = @by_end.first) && covering.last[0] < row
+              @by_end.shift
+              @by_column.delete_at(column_index(covering.first[1]))
+            end
+          end
+
+          # Adds a range that starts in the current row; false when it
+          # overlaps one held.
+          def add(covering)
+            first_column = covering.first[1]
+            index = @by_column.bsearch_index { |held| held.first[1] > first_column } || @by_column.size
+            before = index.positive? && @by_column[index - 1]
+            after = @by_column[index]
+            return false if before && before.last[1] >= first_column
+            return false if after && after.first[1] <= covering.last[1]
+
+            @by_column.insert(index, covering)
+            at = @by_end.bsearch_index { |held| held.last[0] > covering.last[0] } || @by_end.size
+            @by_end.insert(at, covering)
+            true
+          end
+
+          def find(column)
+            index = @by_column.bsearch_index { |held| held.first[1] > column } || @by_column.size
+            return nil unless index.positive?
+
+            covering = @by_column[index - 1]
+            covering if column <= covering.last[1]
+          end
+
+          private
+
+          def column_index(column)
+            @by_column.bsearch_index { |held| held.first[1] >= column }
           end
         end
 
@@ -152,7 +210,7 @@ module SheetKit
           @phonetic = 0
           @cells_read = 0
           @shared = {}
-          @coverings = []
+          @coverings = Coverings.new
         end
 
         def start(name, attributes)
@@ -213,7 +271,7 @@ module SheetKit
 
           @row = { number: number, hidden: TRUE_VALUES.include?(attributes["hidden"].to_s.downcase), cells: [],
                    columns: {}, last_column: -1 }
-          @coverings.reject! { |covering| covering.last[0] < number }
+          @coverings.start_row(number)
         end
 
         def finish_row
@@ -272,11 +330,11 @@ module SheetKit
         # The cell's reference text is made only for errors and formulas.
         def build(cell)
           row = @row[:number]
-          code = number_format(cell[:style], row)
-          attributes = value(cell, row, code)
+          format = number_format(cell[:style], row)
+          attributes = value(cell, row, format)
           attributes[:row] = row
           attributes[:column] = cell[:column]
-          attributes[:number_format] = code
+          attributes[:number_format] = format
           attributes.merge!(formula(cell, row)) if cell[:formula] || !@coverings.empty?
           Cell.new(**attributes)
         end
@@ -291,14 +349,14 @@ module SheetKit
           end
           return nil if index.zero? && @styles.size.zero?
 
-          code = @styles[index]
-          invalid("The cell refers to a style the workbook does not have", row: row, reference: reference) if code == false
-          code
+          format = @styles[index]
+          invalid("The cell refers to a style the workbook does not have", row: row, reference: reference) if format == false
+          format
         end
 
         def formula(cell, row)
           attributes = cell[:formula]
-          return covering(row, cell[:column]) unless attributes
+          return covering(cell[:column]) unless attributes
 
           text = Escapes.decode(cell[:formula_text].to_s)
           ref = reference
@@ -322,10 +380,13 @@ module SheetKit
           stored = attributes["ref"].to_s
           first, last = Reference.parse_range(stored.empty? ? ref : stored)
           invalid("A formula range is not valid", row: row, reference: ref) unless first
+          invalid("A formula range does not start at its cell", row: row, reference: ref) unless first == [row, @cell[:column]]
 
           type = attributes["t"] == "array" ? :array : :data_table
           range = Reference.cell(*first) + (first == last ? "" : ":#{Reference.cell(*last)}")
-          @coverings << Covering.new(first, last, type, range) unless first == last
+          if first != last && !@coverings.add(Covering.new(first, last, type, range))
+            invalid("Formula ranges overlap", row: row, reference: ref)
+          end
           if type == :array
             { formula_type: :array, formula: text, array_formula_range: range }
           else
@@ -333,14 +394,14 @@ module SheetKit
           end
         end
 
-        def covering(row, column)
-          found = @coverings.find { |covering| covering.cover?(row, column) } or return {}
+        def covering(column)
+          found = @coverings.find(column) or return {}
           return { formula_type: :data_table } if found.type == :data_table
 
           { formula_type: :array, array_formula_range: found.range }
         end
 
-        def value(cell, row, code)
+        def value(cell, row, format)
           stored = cell[:value]
           case cell[:type]
           when "s" then shared_string(stored, row)
@@ -351,7 +412,7 @@ module SheetKit
           when "b" then boolean(stored, row)
           when "e" then stored ? { kind: :error, value: stored, raw_value: stored } : empty
           when "d" then iso(stored)
-          when nil, "n" then number(stored, row, code)
+          when nil, "n" then number(stored, row, format)
           else invalid("The cell type is not valid", row: row, reference: reference)
           end
         end
@@ -382,18 +443,22 @@ module SheetKit
           { kind: :boolean, value: value, raw_value: stored }
         end
 
-        def number(stored, row, code)
+        def number(stored, row, format)
           return empty if stored.nil?
 
           text = stored.strip
           return empty if text.empty?
 
           invalid("A number is not valid", row: row, reference: reference) unless NUMBER.match?(text)
-          value = INTEGER.match?(text) ? Integer(text, 10) : Float(text)
+          exact = Decimal.rational(text)
+          invalid("A number is out of range", row: row, reference: reference) unless exact
+          value = if INTEGER.match?(text) then Integer(text, 10)
+                  elsif exact.zero? then 0.0
+                  else Float(text)
+                  end
           invalid("A number is not finite", row: row, reference: reference) unless value.is_a?(Integer) || value.finite?
 
-          format = NumberFormat.for(code)
-          if format && (format.date? || format.time?) && (typed = Serial.type(text, format, date1904: @date1904))
+          if format && (format.date? || format.time?) && (typed = Serial.type(exact, format, date1904: @date1904))
             return { kind: typed[0], value: typed[1], raw_value: stored, elapsed: typed[0] == :time && format.elapsed? }
           end
 

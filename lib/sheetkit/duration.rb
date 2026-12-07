@@ -10,16 +10,26 @@ module SheetKit
   # - elapsed seconds ([s]): total seconds (4500);
   # - otherwise m:ss (1:32, 0:45).
   #
-  # Fractions of a second: as many digits as the format shows, or more when
-  # the value has them, at most 3 (the value is held to the millisecond).
-  # Internal API.
+  # Fractions of a second: as many digits as the format shows, up to 3, or
+  # more when the value has them. A serial's time is held to the
+  # millisecond; a t="d" time keeps every stored digit, at most
+  # MAX_DIGITS. Any other value is rounded to MAX_DIGITS first, so a
+  # fraction never rounds up into the next second. Internal API.
   module Duration
+    MAX_DIGITS = 9
+    MAX_FORMAT_DIGITS = 3
+
     module_function
 
     def text(seconds, number_format)
       seconds = Rational(seconds)
+      needed = digits(seconds)
+      unless needed
+        seconds = seconds.round(MAX_DIGITS, half: :even)
+        needed = digits(seconds)
+      end
       whole = seconds.floor
-      fraction = fraction(seconds - whole, number_format&.fraction_digits.to_i)
+      fraction = fraction(seconds - whole, [number_format&.fraction_digits.to_i, MAX_FORMAT_DIGITS].min, needed)
       case style(number_format, whole)
       when :hours
         hours, rest = whole.divmod(3600)
@@ -42,13 +52,17 @@ module SheetKit
       :minutes
     end
 
-    def fraction(fraction, shown)
-      millis = format("%03d", (fraction * 1000).round)
-      needed = millis.sub(/0+\z/, "").size
+    # The fewest decimal places that hold value exactly, up to MAX_DIGITS,
+    # or nil.
+    def digits(value)
+      (0..MAX_DIGITS).find { |places| (value * (10**places)).denominator == 1 }
+    end
+
+    def fraction(fraction, shown, needed)
       digits = [shown, needed].max
       return "" if digits.zero?
 
-      ".#{(millis + ('0' * digits))[0, digits]}"
+      ".#{format("%0#{digits}d", (fraction * (10**digits)).to_i)}"
     end
   end
 end
