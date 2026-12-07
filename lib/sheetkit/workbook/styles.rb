@@ -6,9 +6,8 @@ module SheetKit
     # (SPECIFICATION.md, sections 5.3 and 6.5). A custom format (numFmt)
     # wins over the built-in code of its id. Internal API.
     class Styles < XML::Parser::Handler
-      # Built-in codes (ECMA-376 Part 1, 18.8.30), to be checked against the
-      # standard in M3. Other ids have no code: applications and locales
-      # decide them, so SheetKit does not guess.
+      # Built-in codes (ECMA-376 Part 1, 18.8.30). Other ids have no code:
+      # applications and locales decide them, so SheetKit does not guess.
       BUILT_IN = {
         0 => "General", 1 => "0", 2 => "0.00", 3 => "#,##0", 4 => "#,##0.00",
         9 => "0%", 10 => "0.00%", 11 => "0.00E+00", 12 => "# ?/?", 13 => "# ??/??",
@@ -26,13 +25,14 @@ module SheetKit
         package.open_part(part) do |io|
           XML::Parser.parse(io, handler, part: part, source_label: source_label, limits: limits, clock: clock)
         end
-        handler.result
+        handler.result(clock)
       end
 
-      # The format codes of a styles part, by cell format index.
+      # The number formats of a styles part, by cell format index: one
+      # NumberFormat per distinct code.
       class Formats
-        def initialize(codes)
-          @codes = codes.freeze
+        def initialize(formats)
+          @codes = formats.freeze
           freeze
         end
 
@@ -40,7 +40,7 @@ module SheetKit
           @codes.size
         end
 
-        # The format code of cell format index, nil when it has none, and
+        # The NumberFormat of cell format index, nil when it has none, and
         # false when there is no such cell format.
         def [](index)
           return false unless index.between?(0, @codes.size - 1)
@@ -71,8 +71,15 @@ module SheetKit
         @in_cell_formats = false if name == "cellXfs"
       end
 
-      def result
-        Formats.new(@format_ids.map { |id| id && (@custom[id] || BUILT_IN[id]) })
+      # Each distinct code is read once, with the clock checked after each.
+      def result(clock = nil)
+        formats = {}
+        Formats.new(@format_ids.map do |id|
+          code = id && (@custom[id] || BUILT_IN[id])
+          next nil unless code
+
+          formats[code] ||= NumberFormat.new(code).tap { clock&.check!(source: @source_label, part: @part) }
+        end)
       end
 
       private

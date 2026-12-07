@@ -123,7 +123,7 @@ sheet.index            # 0, position in reader.sheets
 sheet.state            # :visible, :hidden or :very_hidden
 sheet.hidden?          # state != :visible
 sheet.merged_ranges    # ["A2:A6", ...], read on first use (a second pass over the sheet)
-sheet.hidden_columns   # [3, 4], 0-based
+sheet.hidden_columns   # [3, 4], 0-based and sorted
 ```
 
 A CSV or TSV sheet has no merged ranges and no hidden columns (`[]`).
@@ -176,14 +176,14 @@ cell.to_s                   # canonical text (section 6.5)
 **Typing:**
 
 - **Strings** (`t="s"`, `t="inlineStr"`, `t="str"`): a `String` in UTF-8, as stored; whitespace is kept. A formula whose saved result is the empty string (`t="str"` with an empty `<v>`) is `:string` with value `""` and `cached?` true.
-- **Numbers**: `Integer` when the stored text is an integer, else `Float`. Callers that need exact decimals use `BigDecimal(cell.raw_value)`.
+- **Numbers**: `Integer` when the stored text is an integer, else `Float`. Callers that need exact decimals use `BigDecimal(cell.raw_value)`. A number whose digits are all zero is 0 whatever its exponent (`0E99999`). Otherwise a number whose decimal point the exponent would move more than 400 places beyond its digits (`1E-402`, `12E401`) raises `InvalidFileError`: no double needs more, and the work and text it would take grow with the exponent.
 - **Booleans** (`t="b"`): `true` or `false`.
 - **Errors** (`t="e"`): `kind` `:error`, `value` the error text (`"#DIV/0!"`).
-- **ISO 8601 values** (`t="d"`): the text decides the kind, whatever the number format: a date (`2026-11-16`) is `:date`, a date and time without a zone is `:date_time`, a time without a date is `:time`. A value with a zone (`Z`, `+01:00`) or that is not valid ISO 8601 is kept as a `:string` with its text, so no zone is ever applied.
+- **ISO 8601 values** (`t="d"`): the text decides the kind, whatever the number format: a date (`2026-11-16`) is `:date`, a date and time without a zone is `:date_time`, a time without a date is `:time`. Fractions of a second have 1 to 9 digits. A value with a zone (`Z`, `+01:00`), with more fraction digits, or that is not valid ISO 8601 is kept as a `:string` with its text, so no zone is ever applied.
 - **Numbers shown as dates and times**: a number whose number format is a date or time format (section 6.5):
   - The serial is computed exactly from the stored text: `Rational(raw_value)`, never through a `Float`.
   - **Epochs.** In the 1900 date system, serials from 1 to below 60 count from 1899-12-31 (serial 1 is 1900-01-01), and serials from 61 count from 1899-12-30 (serial 61 is 1900-03-01). Serials from 60 to below 61 are the non-existent 29 February 1900. In the 1904 system, serial 0 is 1904-01-01.
-  - **Valid range for a date.** 1900 system: at least 1, below 60 or from 61, and below 2,958,466 (after 9999-12-31). 1904 system: at least 0 and below 2,957,004. A serial outside the range under a format that shows a date is `:number`, with its number and no guessed date.
+  - **Valid range for a date.** 1900 system: at least 1, below 60 or from 61, and below 2,958,466 (after 9999-12-31). 1904 system: at least 0 and below 2,957,004. A serial outside the range under a format that shows a date is `:number`, with its number and no guessed date; so is a serial whose time rounds up past 9999-12-31.
   - `:date`: a `Date`, when the format shows a date and no time and the serial has no fraction.
   - `:date_time`: a `SheetKit::WallTime`, when the format shows a date and a time, when it shows only a date but the serial has a fraction (as `NOW()` saved under `yyyy-mm-dd`), and when a non-elapsed time format holds a serial of 1 or more (a date with a time, shown only as its time). A spreadsheet stores no time zone, so no `Time` is made (decision 3).
   - `:time`: a `Rational` number of seconds, for a time format without a date: an elapsed format (`[h]:mm`, `[mm]:ss`, `[s]`) with any serial of 0 or more, or a non-elapsed format (`h:mm`, `m:ss`) with a serial from 0 to below 1. `elapsed?` is true for the elapsed formats only. A negative serial under a time or date format is `:number`.
@@ -194,6 +194,7 @@ cell.to_s                   # canonical text (section 6.5)
   - `formula` is the text the cell stores in `<f>`, without a leading `=`, after the decoding above.
   - A shared formula's master stores the text; its other cells store only the index. Every cell of a shared formula gets `formula_type` `:shared`, `shared_formula_index` and, once the master has been read (Excel writes it first), `shared_formula` and `shared_formula_master`. References in `shared_formula` are as the master wrote them; translating them is left to the caller (decision 6).
   - An array formula's anchor stores the text and the range (`ref`). Every cell of the range gets `formula_type` `:array` and `array_formula_range`; only the anchor has `formula`.
+  - The range of an array formula or data table starts at its anchor cell, and ranges never overlap, as in Excel; otherwise `InvalidFileError`. So a cell is matched to its range with one lookup.
   - A data table (`t="dataTable"`) gives `formula_type` `:data_table` and no `formula`.
   - A formula's typed value is its saved result. Without one, `value` and `raw_value` are nil and `kind` is `:empty`.
 - **`cached?`** is true when the file stores a value for the cell, with or without a formula; false for empty cells and formulas without a saved result.
@@ -201,9 +202,9 @@ cell.to_s                   # canonical text (section 6.5)
 
 ### 6.5 Number formats and canonical text
 
-The number format decides only whether a number is a date, a time or both, whether it is a percentage, and how `to_s` shows it. It never changes `value`. Number formats are read in M3; until then cells are `:number` and shown as stored.
+The number format decides only whether a number is a date, a time or both, whether it is a percentage, and how `to_s` shows it. It never changes `value`. A code longer than 255 characters, which Excel never writes, is read as `General`; `cell.number_format` is still the code.
 
-**Built-in formats** (ECMA-376 Part 1, 18.8.30; to be checked against the standard in M3, with a test for each id):
+**Built-in formats** (ECMA-376 Part 1, 18.8.30, the "All Languages" table: 0 `General`, 1 `0`, 2 `0.00`, 3 `#,##0`, 4 `#,##0.00`, 9 `0%`, 10 `0.00%`, 11 `0.00E+00`, 12 `# ?/?`, 13 `# ??/??`, 14 `mm-dd-yy`, 15 `d-mmm-yy`, 16 `d-mmm`, 17 `mmm-yy`, 18 `h:mm AM/PM`, 19 `h:mm:ss AM/PM`, 20 `h:mm`, 21 `h:mm:ss`, 22 `m/d/yy h:mm`, 37 `#,##0 ;(#,##0)`, 38 `#,##0 ;[Red](#,##0)`, 39 `#,##0.00;(#,##0.00)`, 40 `#,##0.00;[Red](#,##0.00)`, 45 `mm:ss`, 46 `[h]:mm:ss`, 47 `mmss.0`, 48 `##0.0E+0`, 49 `@`; checked in M3, with a test for each id. `cell.number_format` is the code. Ids the standard leaves to the application's language, such as 27 to 36 and 50 to 81, have no code unless the styles part gives one):
 
 | Ids | Meaning |
 |---|---|
@@ -228,14 +229,14 @@ A custom format in the styles part (`numFmt`) wins over the built-in meaning of 
 - `General` (any case) is the general format, and its letters are not codes. `E+`, `E-`, `e+` and `e-` are scientific notation, not dates.
 - Date codes: `y`, `e` (year), `g`, `gg`, `ggg` (era), `b`, `bb`, `bbbb` (Buddhist year), `d`, and `m` when it is a month.
 - Time codes: `h`, `s`, an elapsed code, `AM/PM`, `A/P`, and `m` when it is a minute.
-- `m` and `mm` are minutes when the nearest preceding date or time code is `h`, `hh` or an elapsed hour, or the next one is `s`, `ss` or an elapsed second, skipping separators and literals; otherwise months. `mmm` and longer are always months.
+- `m` and `mm` are minutes when the nearest preceding date or time code is `h`, `hh` or an elapsed hour, or the next one is `s`, `ss` or an elapsed second, skipping separators, literals and `AM/PM` (`h AM/PM mm` shows minutes); otherwise months. `mmm` and longer are always months.
 - A section with a date code shows a date; with a time code, a time; with both, both.
 - A percentage: ids 9 and 10, or a `%` in the first section outside quotes, escapes and brackets.
 
 **`to_s`** is canonical, never locale-dependent, and never shows less than the file stores:
 
 - Strings as stored. Booleans `TRUE` and `FALSE`. Errors as stored.
-- Numbers: the stored text as a plain decimal, from `BigDecimal(raw_value)`: no exponent, no thousands separators, no trailing zeros after the point and no trailing point, `-0` as `0` (`57.5`, `100`, `0.30000000000000004`, `1.5E-5` as `0.000015`).
+- Numbers: the stored text as a plain decimal, computed exactly from the text, as `BigDecimal(raw_value)` would be: no exponent, no thousands separators, no trailing zeros after the point and no trailing point, `-0` as `0` (`57.5`, `100`, `0.30000000000000004`, `1.5E-5` as `0.000015`).
 - Percentages: the stored value times 100, computed in decimal from the stored text, then `%` (`0.85` is `85%`, `0.075` is `7.5%`).
 - Dates `2026-11-16`. Date-times as `WallTime#to_s`.
 - Times, by the format's largest unit:
@@ -243,7 +244,7 @@ A custom format in the styles part (`numFmt`) wins over the built-in meaning of 
   - elapsed minutes (`[m]`, `[mm]`): total minutes, `m:ss` (`75:00`);
   - elapsed seconds (`[s]`, `[ss]`): total seconds (`4500`);
   - otherwise `m:ss` (`1:32`, `0:45`).
-- Fractions of a second: as many digits as the format shows after the seconds (`ss.00` shows `0:45.30`), or more when the value has them, at most 3, with trailing zeros beyond the format's digits trimmed (`m:ss` with 45.3 s is `0:45.3`).
+- Fractions of a second: as many digits as the format shows after the seconds, up to 3 (`ss.00` shows `0:45.30`, `ss.0000` shows `0:45.300`), or more when the value has them, with trailing zeros beyond the format's digits trimmed (`m:ss` with 45.3 s is `0:45.3`). A serial's time is held to the millisecond; a `t="d"` time shows every digit it stores (`00:00:45.9996` is `0:45.9996`), as `WallTime#to_s` does.
 - Empty cells, and formulas without a saved result, are `""`.
 
 ### 6.6 CSV and TSV
@@ -310,7 +311,7 @@ Files come from users and third parties. The reader must:
   - `max_rows` (default 1,048,576) and `max_columns` (default 16,384): the largest row number and column, by reference, as Excel's own limits; for delimited text, records and fields.
   - `max_cells` (default 20,000,000): cells stored in one sheet, or fields of delimited text, read in one pass. Gap cells made by `row[]` and `dense` are made only on request and are not counted.
   - `max_cell_bytes` (default 128 KB): text of one cell value, inline string, shared-string item (as it is read, referenced or not), formula, sheet name or CSV field. Excel allows 32,767 characters.
-  - `max_seconds` (default none): reading time on a monotonic clock, excluding the caller's block; checked for each CSV record and every 4,096 XML elements.
+  - `max_seconds` (default none): reading time on a monotonic clock, excluding the caller's block; checked for each CSV record; every 4,096 XML elements, after each XML element that ends at depth 3 or less (a row, a column range, a number format) and when a part ends; and after each number format is read.
   - `nil` switches a limit off; `Limits.none` switches all off. Applications set tighter values for their own needs.
 - Never include cell content in exception messages; positions, part names and limits only.
 

@@ -12,7 +12,10 @@ module SheetKit
     # it is where entities are declared. Entities are never replaced, and a
     # reference to one declared anyway is refused too. Element nesting and
     # the number of elements are held to Limits#max_depth and #max_elements,
-    # and the time to #max_seconds, through the pass's Clock.
+    # and the time to #max_seconds, through the pass's Clock: checked every
+    # CLOCK_ELEMENTS elements, after each element that ends at depth
+    # CLOCK_DEPTH or less (a row, a column range, a number format), and when
+    # the part ends.
     # Errors give the line and column in the part. Internal API.
     module Parser
       # Carries an exception raised by the caller's block out of the parser
@@ -38,6 +41,7 @@ module SheetKit
         end
         raise guard.error if guard.error
 
+        clock&.check!(source: source_label, part: part)
         handler
       rescue Passthrough => e
         raise e.original
@@ -65,6 +69,7 @@ module SheetKit
 
         # The clock is checked every CLOCK_ELEMENTS elements.
         CLOCK_ELEMENTS = 4096
+        CLOCK_DEPTH = 3
 
         def initialize(handler, part:, source_label:, limits:, clock: nil)
           super()
@@ -100,8 +105,10 @@ module SheetKit
         end
 
         def end_element_namespace(name, _prefix = nil, _uri = nil)
+          depth = @depth
           @depth -= 1
           @handler.finish(name)
+          @clock.check!(source: @source_label, part: @part, **position) if @clock && depth <= CLOCK_DEPTH
         end
 
         def characters(string)

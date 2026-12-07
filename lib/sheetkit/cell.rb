@@ -13,7 +13,7 @@ module SheetKit
     KINDS = %i[string number boolean date time date_time error empty].freeze
     FORMULA_TYPES = %i[normal shared array data_table].freeze
 
-    attr_reader :row, :column, :kind, :value, :raw_value, :number_format, :formula, :formula_type,
+    attr_reader :row, :column, :kind, :value, :raw_value, :formula, :formula_type,
                 :shared_formula_index, :shared_formula, :shared_formula_master, :array_formula_range
 
     def initialize(row:, column:, kind:, value: nil, raw_value: nil, number_format: nil, formula: nil,
@@ -27,7 +27,8 @@ module SheetKit
       @kind = kind
       @value = value
       @raw_value = raw_value
-      @number_format = number_format
+      # A NumberFormat, given as one or as its code.
+      @format = NumberFormat.wrap(number_format)
       @formula = formula
       @formula_type = formula_type
       @shared_formula_index = shared_formula_index
@@ -37,6 +38,11 @@ module SheetKit
       @cached = cached
       @elapsed = elapsed
       freeze
+    end
+
+    # The number format code, or nil.
+    def number_format
+      @format&.code
     end
 
     def self.empty(row:, column:)
@@ -67,21 +73,30 @@ module SheetKit
       kind == :empty
     end
 
-    # Canonical text (SPECIFICATION.md, section 6.5). Number formats arrive
-    # in milestone M3; until then a number is shown as stored.
+    # Canonical text (SPECIFICATION.md, section 6.5): never
+    # locale-dependent, and never less than the file stores.
     def to_s
       case kind
       when :empty then ""
       when :string, :error then value
       when :boolean then value ? "TRUE" : "FALSE"
+      when :number then number_text
       when :date then value.iso8601
       when :date_time then value.to_s
-      else raw_value.to_s
+      when :time then Duration.text(value, @format)
       end
     end
 
     def inspect
       "#<#{self.class.name} #{reference} #{kind}>"
+    end
+
+    private
+
+    def number_text
+      return "#{Decimal.plain(raw_value, shift: 2)}%" if @format&.percent?
+
+      Decimal.plain(raw_value)
     end
   end
 end
