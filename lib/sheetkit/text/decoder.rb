@@ -90,12 +90,24 @@ module SheetKit
       def external_encoding = Encoding::UTF_8
       def internal_encoding = nil
 
+      # Sees all text from here on, and what is decoded but not yet handed
+      # on: a ColumnGuard.
+      def guard=(guard)
+        @guard = guard
+        guard.scan(@buffer.dup) unless @buffer.empty?
+      end
+
       # The 1-based line of the next character handed on.
       def line
         @lines + 1
       end
 
       private
+
+      def append(text)
+        @buffer << text
+        @guard&.scan(text) unless text.empty?
+      end
 
       def take(length)
         text = @buffer.slice!(0, length)
@@ -116,7 +128,7 @@ module SheetKit
 
         chunk = strip_bom(chunk) unless @started
         @started = true
-        @buffer << decode(@raw + chunk)
+        append(decode(@raw + chunk))
         true
       end
 
@@ -191,7 +203,7 @@ module SheetKit
           # The text ends in the middle of what could only have been a UTF-8
           # sequence: it is not UTF-8.
           @encoding = FALLBACK
-          @buffer << decode(@raw)
+          append(decode(@raw))
         end
 
         if @encoding == Encoding::UTF_8 || @encoding.nil?
@@ -200,7 +212,7 @@ module SheetKit
           output = +""
           result = @converter.primitive_convert("".b, output, nil, nil)
           invalid(line_at_end) unless result == :finished
-          @buffer << output.force_encoding(Encoding::UTF_8)
+          append(output.force_encoding(Encoding::UTF_8))
         end
       end
 

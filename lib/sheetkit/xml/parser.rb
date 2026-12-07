@@ -11,14 +11,15 @@ module SheetKit
     # Refuses a DTD (UnsafeContentError): SpreadsheetML never needs one, and
     # it is where entities are declared. Entities are never replaced, and a
     # reference to one declared anyway is refused too. Element nesting and
-    # the number of elements are held to Limits#max_depth and #max_elements.
+    # the number of elements are held to Limits#max_depth and #max_elements,
+    # and the time to #max_seconds, through the pass's Clock.
     # Errors give the line and column in the part. Internal API.
     module Parser
       module_function
 
-      def parse(io, handler, part:, source_label:, limits: Limits::DEFAULT)
+      def parse(io, handler, part:, source_label:, limits: Limits::DEFAULT, clock: nil)
         guard = Guard.new(io, part: part, source_label: source_label)
-        document = Document.new(handler, part: part, source_label: source_label, limits: limits)
+        document = Document.new(handler, part: part, source_label: source_label, limits: limits, clock: clock)
         Nokogiri::XML::SAX::Parser.new(document).parse_io(guard) do |context|
           context.replace_entities = false
           context.recovery = false
@@ -49,8 +50,12 @@ module SheetKit
       class Document < Nokogiri::XML::SAX::Document
         attr_writer :context
 
-        def initialize(handler, part:, source_label:, limits:)
+        # The clock is checked every CLOCK_ELEMENTS elements.
+        CLOCK_ELEMENTS = 4096
+
+        def initialize(handler, part:, source_label:, limits:, clock: nil)
           super()
+          @clock = clock
           @handler = handler
           @part = part
           @source_label = source_label
@@ -74,6 +79,7 @@ module SheetKit
           @elements += 1
           limit(:max_depth, "Elements nest more than #{@max_depth} deep") if @max_depth && @depth > @max_depth
           limit(:max_elements, "More than #{@max_elements} elements") if @max_elements && @elements > @max_elements
+          @clock.check!(source: @source_label, part: @part, **position) if @clock && (@elements % CLOCK_ELEMENTS).zero?
 
           attributes = {}
           attrs.each { |attribute| attributes[attribute.localname] = attribute.value }

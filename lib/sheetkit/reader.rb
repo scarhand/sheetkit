@@ -85,7 +85,8 @@ module SheetKit
     def detect(stream)
       case Detector.kind(stream.head)
       when :zip
-        Package.open(stream.seekable_io, limits: @limits, source_label: source_label, &:format)
+        Package.open(stream.seekable_io, limits: @limits, source_label: source_label,
+                                         clock: Clock.new(@limits.max_seconds), &:format)
       when :ole
         reason = Detector.ole_reason(stream)
         message = reason == :encrypted ? "Password-protected workbooks are not read" : "Legacy .xls workbooks are not read"
@@ -127,8 +128,10 @@ module SheetKit
       found or raise SheetNotFoundError.new("No sheet #{sheet.inspect}", source: source_label)
     end
 
+    # A SheetKit::Error, so an application's ordinary error handling sees
+    # it; removed in M2.
     def workbook_pending
-      raise NotImplementedError, "Reading the sheets of a workbook arrives in milestone M2"
+      raise Error.new("Reading the sheets of a workbook arrives in milestone M2", source: source_label)
     end
   end
 end

@@ -21,6 +21,10 @@ module SheetKit
         sample = @decoder.peek(SAMPLE_CHARACTERS)
         @row_sep = options[:row_sep] || Dialect.row_separator(sample)
         @col_sep = options[:col_sep] || (format == :tsv ? "\t" : Dialect.delimiter(sample, @row_sep))
+        return unless limits.max_columns
+
+        @decoder.guard = ColumnGuard.new(col_sep: @col_sep, row_sep: @row_sep, max_columns: limits.max_columns,
+                                         source_label: source_label)
       end
 
       def encoding

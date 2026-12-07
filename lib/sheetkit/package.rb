@@ -60,8 +60,8 @@ module SheetKit
 
     attr_reader :main_part
 
-    def self.open(io, limits:, source_label:)
-      package = new(io, limits: limits, source_label: source_label)
+    def self.open(io, limits:, source_label:, clock: Clock.new(limits.max_seconds))
+      package = new(io, limits: limits, source_label: source_label, clock: clock)
       return package unless block_given?
 
       begin
@@ -71,9 +71,10 @@ module SheetKit
       end
     end
 
-    def initialize(io, limits:, source_label:)
+    def initialize(io, limits:, source_label:, clock: Clock.new(limits.max_seconds))
       @io = io
       @limits = limits
+      @clock = clock
       @source_label = source_label
       @read = {}
       @total = TotalBytes.new(limits.max_total_bytes, source_label)
@@ -134,8 +135,8 @@ module SheetKit
       name = relationships_part(part)
       return [] unless part?(name)
 
-      handler = RelationshipsHandler.new
-      open_part(name) { |io| XML::Parser.parse(io, handler, part: name, source_label: @source_label, limits: @limits) }
+      handler = RelationshipsHandler.new(max: @limits.max_entries, part: name, source_label: @source_label)
+      open_part(name) { |io| parse(io, handler, name) }
       handler.relationships.map do |attributes|
         external = attributes["TargetMode"].to_s.casecmp?("External")
         target = external ? nil : resolve(part, attributes["Target"].to_s)
@@ -166,10 +167,19 @@ module SheetKit
       segments.empty? ? nil : segments.join("/")
     end
 
+    # The key a part name is compared by: UTF-8, without a leading "/", and
+    # case-folded, as OPC compares part names. rubyzip gives names as
+    # binary strings, so both sides are made UTF-8 first. A name that is
+    # not valid UTF-8 is compared byte for byte, with ASCII folded.
+    def self.key(name)
+      text = name.to_s.dup.force_encoding(Encoding::UTF_8).delete_prefix("/")
+      text.valid_encoding? ? text.downcase(:fold) : text.b.downcase
+    end
+
     private
 
     def key(name)
-      name.to_s.delete_prefix("/").downcase
+      Package.key(name)
     end
 
     def decode(target)
@@ -276,11 +286,13 @@ module SheetKit
     end
 
     def content_type_of(part)
-      handler = ContentTypesHandler.new
-      open_part(CONTENT_TYPES) do |io|
-        XML::Parser.parse(io, handler, part: CONTENT_TYPES, source_label: @source_label, limits: @limits)
-      end
+      handler = ContentTypesHandler.new(max: @limits.max_entries, part: CONTENT_TYPES, source_label: @source_label)
+      open_part(CONTENT_TYPES) { |io| parse(io, handler, CONTENT_TYPES) }
       handler.overrides[key(part)] || handler.defaults[File.extname(part).delete_prefix(".").downcase]
+    end
+
+    def parse(io, handler, name)
+      XML::Parser.parse(io, handler, part: name, source_label: @source_label, limits: @limits, clock: @clock)
     end
 
     def relationships_part(part)
@@ -333,25 +345,50 @@ module SheetKit
       count
     end
 
+    # A handler that keeps at most max items of a metadata part
+    # (Limits#max_entries), so a small ZIP cannot hold millions of them.
+    class BoundedHandler < XML::Parser::Handler
+      def initialize(max:, part:, source_label:)
+        super()
+        @max = max
+        @part = part
+        @source_label = source_label
+        @count = 0
+      end
+
+      private
+
+      def count!
+        @count += 1
+        return unless @max && @count > @max
+
+        raise LimitExceededError.new("The part lists more than #{@max} items", limit: :max_entries,
+                                                                               source: @source_label, part: @part)
+      end
+    end
+
     # Collects the Relationship elements of a .rels part.
-    class RelationshipsHandler < XML::Parser::Handler
+    class RelationshipsHandler < BoundedHandler
       attr_reader :relationships
 
-      def initialize
+      def initialize(**)
         super
         @relationships = []
       end
 
       def start(name, attributes)
-        @relationships << attributes if name == "Relationship"
+        return unless name == "Relationship"
+
+        count!
+        @relationships << attributes.slice("Id", "Type", "Target", "TargetMode")
       end
     end
 
     # Collects [Content_Types].xml: defaults by extension, overrides by part.
-    class ContentTypesHandler < XML::Parser::Handler
+    class ContentTypesHandler < BoundedHandler
       attr_reader :defaults, :overrides
 
-      def initialize
+      def initialize(**)
         super
         @defaults = {}
         @overrides = {}
@@ -359,8 +396,12 @@ module SheetKit
 
       def start(name, attributes)
         case name
-        when "Default" then @defaults[attributes["Extension"].to_s.downcase] = attributes["ContentType"]
-        when "Override" then @overrides[attributes["PartName"].to_s.delete_prefix("/").downcase] = attributes["ContentType"]
+        when "Default"
+          count!
+          @defaults[attributes["Extension"].to_s.downcase] = attributes["ContentType"]
+        when "Override"
+          count!
+          @overrides[Package.key(attributes["PartName"])] = attributes["ContentType"]
         end
       end
     end

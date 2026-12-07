@@ -104,7 +104,8 @@ class DetectionTest < Minitest::Test
   def test_workbook_sheets_arrive_in_m2
     reader = SheetKit::Reader.new(io(WorkbookParts.zip(WorkbookParts.parts)))
 
-    assert_raises(NotImplementedError) { reader.sheets }
+    error = assert_raises(SheetKit::Error) { reader.sheets }
+    assert_instance_of SheetKit::Error, error
   end
 
   def test_a_forward_only_workbook_is_copied_and_recognised

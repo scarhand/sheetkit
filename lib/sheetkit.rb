@@ -15,6 +15,7 @@ require_relative "sheetkit/xml/parser"
 require_relative "sheetkit/package"
 require_relative "sheetkit/text/decoder"
 require_relative "sheetkit/text/dialect"
+require_relative "sheetkit/text/column_guard"
 require_relative "sheetkit/text/table"
 require_relative "sheetkit/reader"
 
