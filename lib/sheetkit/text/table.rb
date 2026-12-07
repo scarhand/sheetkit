@@ -9,7 +9,7 @@ module SheetKit
     # text. Every field is a :string cell, or :empty when it is empty;
     # nothing is converted. Internal API.
     class Table
-      SAMPLE_CHARACTERS = 64 * 1024
+      SAMPLE_BYTES = 64 * 1024
 
       attr_reader :col_sep, :row_sep
 
@@ -18,7 +18,7 @@ module SheetKit
         @clock = clock
         @source_label = source_label
         @decoder = Decoder.new(stream, encoding: options[:encoding], source_label: source_label)
-        sample = @decoder.peek(SAMPLE_CHARACTERS)
+        sample = @decoder.peek(SAMPLE_BYTES)
         @row_sep = options[:row_sep] || Dialect.row_separator(sample)
         @col_sep = options[:col_sep] || (format == :tsv ? "\t" : Dialect.delimiter(sample, @row_sep))
         return unless limits.max_columns

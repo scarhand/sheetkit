@@ -14,7 +14,11 @@ module SheetKit
     #   chosen encoding raises InvalidFileError.
     # - encoding: decides instead; only that encoding's mark is removed.
     #
-    # Lines are counted, so an error can say which line. Internal API.
+    # Lines are counted, so an error can say which line.
+    #
+    # Decoded text is kept as bytes with a read position, so handing on a
+    # line costs its own length, not the buffer's: lengths are in bytes, as
+    # for an IO, and never split a character. Internal API.
     class Decoder
       CHUNK_BYTES = 64 * 1024
       BOMS = {
@@ -29,7 +33,8 @@ module SheetKit
       def initialize(stream, encoding: nil, source_label: nil)
         @stream = stream
         @source_label = source_label
-        @buffer = +""
+        @buffer = "".b
+        @position = 0
         @raw = "".b
         @eof = false
         @lines = 0
@@ -38,45 +43,52 @@ module SheetKit
         @converter = nil
       end
 
-      # The next line, up to and including separator, or up to limit
-      # characters; nil at the end of the text.
+      # The next line, up to and including separator, or up to about limit
+      # bytes (whole characters); nil at the end of the text.
       def gets(separator = $/, limit = nil)
         if separator.is_a?(Integer)
           limit = separator
           separator = $/
         end
+        separator = separator&.b
+        separator = nil if separator&.empty?
+        from = @position
         loop do
-          if separator && !separator.empty? && (at = @buffer.index(separator))
-            return take(limit ? [at + separator.size, limit].min : at + separator.size)
+          if separator && (at = @buffer.index(separator, from))
+            length = at + separator.bytesize - @position
+            return take(limit ? [length, limit].min : length)
           end
-          return take(limit) if limit && @buffer.size >= limit
+          return take(limit) if limit && left >= limit
+
+          # A separator can only end in what is read next.
+          from = [@position, @buffer.bytesize - (separator&.bytesize || 1) + 1].max
           break unless fill
         end
-        @buffer.empty? ? nil : take(@buffer.size)
+        left.zero? ? nil : take(left)
       end
 
       def read(length = nil, _buffer = nil)
         if length
-          fill while @buffer.size < length && !@eof
-          return nil if @buffer.empty? && length.positive?
+          fill while left < length && !@eof
+          return nil if left.zero? && length.positive?
 
-          take([length, @buffer.size].min)
+          take([length, left].min)
         else
           fill until @eof
-          take(@buffer.size)
+          take(left)
         end
       end
 
-      # Up to length characters from the start of what is left, without
+      # About length bytes of what is left (whole characters), without
       # consuming them.
       def peek(length)
-        fill while @buffer.size < length && !@eof
-        @buffer[0, length]
+        fill while left < length && !@eof
+        text(@position, whole(@position, [length, left].min, forward: false))
       end
 
       def eof?
-        fill if @buffer.empty?
-        @buffer.empty? && @eof
+        fill if left.zero?
+        left.zero? && @eof
       end
 
       def each_line(separator = $/)
@@ -94,7 +106,7 @@ module SheetKit
       # on: a ColumnGuard.
       def guard=(guard)
         @guard = guard
-        guard.scan(@buffer.dup) unless @buffer.empty?
+        guard.scan(@buffer.byteslice(@position..)) unless left.zero?
       end
 
       # The 1-based line of the next character handed on.
@@ -105,14 +117,47 @@ module SheetKit
       private
 
       def append(text)
-        @buffer << text
-        @guard&.scan(text) unless text.empty?
+        return if text.empty?
+
+        @buffer << text.b
+        @guard&.scan(text)
       end
 
+      # Bytes decoded but not yet handed on.
+      def left
+        @buffer.bytesize - @position
+      end
+
+      # Hands on length bytes, extended to the end of a character.
       def take(length)
-        text = @buffer.slice!(0, length)
-        @lines += text.count("\n")
-        text
+        length = whole(@position, length, forward: true)
+        result = text(@position, length)
+        @position += length
+        @lines += result.count("\n")
+        compact
+        result
+      end
+
+      def text(from, length)
+        @buffer.byteslice(from, length).force_encoding(Encoding::UTF_8)
+      end
+
+      # length, moved to a character boundary: forward to the end of the
+      # character it cuts, or back to its start.
+      def whole(from, length, forward:)
+        limit = @buffer.bytesize - from
+        while length.positive? && length < limit && @buffer.getbyte(from + length) & 0xC0 == 0x80
+          length += forward ? 1 : -1
+        end
+        length
+      end
+
+      # Drops what was handed on once it is most of the buffer.
+      def compact
+        return unless @position > CHUNK_BYTES && @position * 2 > @buffer.bytesize
+
+        @buffer = @buffer.byteslice(@position..)
+        @position = 0
       end
 
       # Reads and decodes the next chunk; false at the end of the input.
@@ -123,7 +168,7 @@ module SheetKit
         if chunk.nil?
           @eof = true
           finish
-          return !@buffer.empty?
+          return !left.zero?
         end
 
         chunk = strip_bom(chunk) unless @started
@@ -192,7 +237,7 @@ module SheetKit
         @converter ||= Encoding::Converter.new(@encoding, Encoding::UTF_8)
         output = +""
         result = @converter.primitive_convert(bytes.dup, output, nil, nil, partial_input: true)
-        invalid(@lines + @buffer.count("\n") + output.count("\n") + 1) unless %i[source_buffer_empty].include?(result)
+        invalid(line_at_end + output.count("\n")) unless result == :source_buffer_empty
         output.force_encoding(Encoding::UTF_8)
       rescue Encoding::ConverterNotFoundError
         raise ArgumentError, "No converter from #{@encoding} to UTF-8"
@@ -217,7 +262,7 @@ module SheetKit
       end
 
       def line_at_end
-        @lines + @buffer.count("\n") + 1
+        @lines + @buffer.byteslice(@position..).count("\n") + 1
       end
 
       # Splits bytes before an incomplete UTF-8 sequence at the end, which

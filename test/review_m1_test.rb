@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative "test_helper"
+require "csv"
 
 # Regression tests for the review of the M1 pull request.
 class ReviewM1Test < Minitest::Test
@@ -70,6 +71,37 @@ class ReviewM1Test < Minitest::Test
     error = assert_raises(SheetKit::LimitExceededError) { guard.scan("\na,b,c\r\n") }
 
     assert_equal 2, error.row
+  end
+
+  RECORDS = [
+    "a,b,c",
+    %("a,b",c),
+    %("He said ""hi, you""",x,y),
+    %(5" box,a,b),
+    %(A,"b",z),
+    %("",,""),
+    %("x\ny,z",w),
+    %(a"b"c,d),
+    %(caf\u00E9,"na\u00EFve, \u2013",\u00FC)
+  ].freeze
+
+  # The guard counts fields as csv does, for each record shape, whether it
+  # takes its fast path or reads token by token.
+  def test_the_guard_counts_fields_as_csv_does
+    [",", ";", "\t", "|", "::"].each do |separator|
+      ["\n", "\r\n"].each do |line_end|
+        RECORDS.each do |record|
+          record = record.tr(",", "\u0001").gsub("\u0001", separator)
+          text = "#{record}#{line_end}" * 3
+          fields = CSV.parse_line(record, col_sep: separator, row_sep: line_end, liberal_parsing: true).size
+          guard = ->(max) { SheetKit::Text::ColumnGuard.new(col_sep: separator, row_sep: line_end, max_columns: max, source_label: nil) }
+
+          guard.call(fields).scan(text)
+          error = assert_raises(SheetKit::LimitExceededError, record.inspect) { guard.call(fields - 1).scan(text) }
+          assert_equal 1, error.row
+        end
+      end
+    end
   end
 
   def test_a_line_end_inside_the_first_quoted_field_does_not_decide

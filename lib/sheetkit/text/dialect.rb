@@ -31,11 +31,12 @@ module SheetKit
       module_function
 
       def row_separator(sample)
-        each_unquoted(sample, CANDIDATES) do |char, at|
+        chars = sample.chars
+        each_unquoted(chars, CANDIDATES) do |char, at|
           next unless LINE_ENDS.include?(char)
-          return "\r\n" if char == "\r" && sample[at + 1] == "\n"
+          return "\r\n" if char == "\r" && chars[at + 1] == "\n"
           # A CR at the very end of the sample may be followed by LF.
-          return "\n" if char == "\n" || at == sample.size - 1
+          return "\n" if char == "\n" || at == chars.size - 1
 
           return "\r"
         end
@@ -65,33 +66,36 @@ module SheetKit
       # field may start after any candidate delimiter, since the delimiter
       # is not known yet.
       def records(sample, row_separator)
+        chars = sample.chars
+        separator = row_separator.chars
         records = []
         start = 0
-        each_unquoted(sample, CANDIDATES) do |_char, at|
-          next unless sample[at, row_separator.size] == row_separator
+        each_unquoted(chars, CANDIDATES) do |_char, at|
+          next unless chars[at, separator.size] == separator
 
-          records << sample[start...at]
-          start = at + row_separator.size
+          records << chars[start...at].join
+          start = at + separator.size
         end
-        records << sample[start..] if start < sample.size
+        records << chars[start..].join if start < chars.size
         records
       end
 
       # The fields a record splits into on candidate, outside quotes.
       def fields(line, candidate)
         count = 1
-        each_unquoted(line, [candidate]) { |char, _at| count += 1 if char == candidate }
+        each_unquoted(line.chars, [candidate]) { |char, _at| count += 1 if char == candidate }
         count
       end
 
-      # Yields each character outside quoted fields, with its index. A field
-      # starts at the beginning of the text, after a line end, and after one
-      # of separators.
-      def each_unquoted(text, separators)
+      # Yields each of chars outside quoted fields, with its index. A field
+      # starts at the beginning, after a line end, and after one of
+      # separators. An Array of characters, because indexing a String that
+      # is not ASCII counts from its start each time.
+      def each_unquoted(chars, separators)
         quoted = false
         closing = false # a quote seen inside a quoted field
         field_start = true
-        text.each_char.with_index do |char, at|
+        chars.each_with_index do |char, at|
           if quoted
             if char == QUOTE
               closing = !closing
