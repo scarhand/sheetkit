@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.0
+
+- `Cell#shows_date?`: false for a `:date` or `:date_time` whose number format shows a time and no date. Apple Numbers saves a time typed as `0:04:18` with the day it was typed, so it reads as a date-time that the spreadsheet shows only as its time; a caller can now show what the sheet shows. Nothing else changes: kinds, values and `to_s` are as in 0.1.0 (#6).
+
 ## 0.1.0
 
 The first release: milestones M0 to M4.

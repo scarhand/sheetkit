@@ -159,6 +159,22 @@ class QuirksTest < Minitest::Test
     assert_predicate cells[1], :elapsed?
   end
 
+  # Google Sheets: a typed time has no day; a date-time shown as a time gets
+  # an upper-case H; a whole date keeps ".0"; text it did not read as a time
+  # stays a string under a time format.
+  def test_times_from_google_sheets
+    styles = WorkbookBuilder.styles([0, 164, 165, 166, 167],
+                                    164 => "H:mm:ss", 165 => "yyyy-mm-dd", 166 => "[m]:ss.000", 167 => "h:mm:ss")
+    data = %(<row r="1"><c r="A1" s="4"><v>0.0029861111111111113</v></c><c r="B1" s="1"><v>46364.3125</v></c>) +
+           %(<c r="C1" s="2"><v>46364.0</v></c><c r="D1" s="3" t="s"><v>0</v></c></row>)
+    cells = SheetKit::Reader.new(io(WorkbookBuilder.build({ "Log" => data }, shared: ["0:04:18.5"], styles: styles)))
+                            .each_row.first.cells
+
+    assert_equal %i[time date_time date string], cells.map(&:kind)
+    assert_equal ["0:04:18", "2026-12-08T07:30:00", "2026-12-08", "0:04:18.5"], cells.map(&:to_s)
+    assert_equal [false, false, true, false], cells.map(&:shows_date?)
+  end
+
   # Excel's CSV in a decimal-comma locale.
   def test_excel_semicolon_csv_with_decimal_commas
     text = "Datum;Gewicht;Herh\r\n16-11-2026;57,5;5\r\n17-11-2026;60,0;3\r\n"
