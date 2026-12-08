@@ -6,9 +6,11 @@ require "zlib"
 # claims: sizes, flags and compression methods, true or not.
 module ZipBuilder
   # local_name, local_method and local_flags write a local header that
-  # disagrees with the directory.
+  # disagrees with the directory. descriptor writes sizes and CRC after the
+  # data (flag bit 3), as streaming writers do, with zeros in the local
+  # header.
   Entry = Struct.new(:name, :data, :method, :flags, :declared_size, :declared_compressed_size,
-                     :raw, :local_name, :local_method, :local_flags, keyword_init: true)
+                     :raw, :local_name, :local_method, :local_flags, :descriptor, keyword_init: true)
 
   module_function
 
@@ -24,13 +26,15 @@ module ZipBuilder
       crc = Zlib.crc32(data)
       size = entry.declared_size || data.bytesize
       compressed_size = entry.declared_compressed_size || compressed.bytesize
-      flags = entry.flags || 0
+      flags = entry.flags || (entry.descriptor ? 0x08 : 0)
       name = entry.name.b
       offset = out.bytesize
 
       local_name = (entry.local_name || entry.name).b
-      out << ["PK\x03\x04".b, 20, entry.local_flags || flags, entry.local_method || method, 0, 0x5821, crc,
-              compressed_size, size, local_name.bytesize, 0].pack("a4vvvvvVVVvv") << local_name << compressed
+      local = entry.descriptor ? [0, 0, 0] : [crc, compressed_size, size]
+      out << ["PK\x03\x04".b, 20, entry.local_flags || flags, entry.local_method || method, 0, 0x5821, *local,
+              local_name.bytesize, 0].pack("a4vvvvvVVVvv") << local_name << compressed
+      out << ["PK\x07\x08".b, crc, compressed_size, size].pack("a4VVV") if entry.descriptor
       central << ["PK\x01\x02".b, 20, 20, flags, method, 0, 0x5821, crc, compressed_size, size, name.bytesize,
                   0, 0, 0, 0, 0, offset].pack("a4vvvvvvVVVvvvvvVV") << name
     end

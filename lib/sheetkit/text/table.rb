@@ -7,9 +7,14 @@ module SheetKit
     # Streams the rows of delimited text (SPECIFICATION.md, section 6.6).
     # Quotes follow RFC 4180; a quote inside an unquoted field is kept as
     # text. Every field is a :string cell, or :empty when it is empty;
-    # nothing is converted. Internal API.
+    # nothing is converted.
+    #
+    # A first line of sep= and one character, as Excel reads and writes it,
+    # names the delimiter (unless col_sep or :tsv decides) and is not a row.
+    # Internal API.
     class Table
       SAMPLE_BYTES = 64 * 1024
+      SEPARATOR_HINT = /\Asep=([^"\r\n])(?:\r\n|\n|\r|\z)/i
 
       attr_reader :col_sep, :row_sep
 
@@ -19,8 +24,12 @@ module SheetKit
         @source_label = source_label
         @decoder = Decoder.new(stream, encoding: options[:encoding], source_label: source_label)
         sample = @decoder.peek(SAMPLE_BYTES)
+        if (hint = SEPARATOR_HINT.match(sample))
+          @decoder.read(hint[0].bytesize)
+          sample = @decoder.peek(SAMPLE_BYTES)
+        end
         @row_sep = options[:row_sep] || Dialect.row_separator(sample)
-        @col_sep = options[:col_sep] || (format == :tsv ? "\t" : Dialect.delimiter(sample, @row_sep))
+        @col_sep = options[:col_sep] || (format == :tsv ? "\t" : hint&.[](1) || Dialect.delimiter(sample, @row_sep))
         return unless limits.max_columns
 
         @decoder.guard = ColumnGuard.new(col_sep: @col_sep, row_sep: @row_sep, max_columns: limits.max_columns,

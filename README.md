@@ -2,7 +2,7 @@
 
 A read-only, streaming Ruby reader for CSV, TSV, `.xlsx` and `.xlsm` files.
 
-**Status: milestone M3.** CSV, TSV, `.xlsx` and `.xlsm` are read: sheets, rows and cells with their types, formulas and saved results; dates, times and date-times from serials in both date systems, and canonical `to_s`. Hardening and the first release follow in M4. `.xls`, `.xlsb`, `.ods`, Numbers and password-protected workbooks are refused with a reason. The full API is in [`SPECIFICATION.md`](SPECIFICATION.md).
+**Status: 0.1.0, the first release.** CSV, TSV, `.xlsx` and `.xlsm` are read: sheets, rows and cells with their types, formulas and saved results; dates, times and date-times from serials in both date systems, and canonical `to_s`. `.xls`, `.xlsb`, `.ods`, Numbers and password-protected workbooks are refused with a reason. The full API is in [`SPECIFICATION.md`](SPECIFICATION.md).
 
 ```ruby
 require "sheetkit"
@@ -17,7 +17,7 @@ end
 reader.close
 ```
 
-Delimited text is decoded from UTF-8, UTF-16 (with a byte-order mark) or Windows-1252, split on the comma, semicolon, tab or bar it uses, and kept as text: nothing is converted. Both can be given: `csv: { encoding: "ISO-8859-1", col_sep: ";" }`.
+Delimited text is decoded from UTF-8, UTF-16 (with a byte-order mark) or Windows-1252, split on the comma, semicolon, tab or bar it uses (or the one an Excel `sep=` line names), and kept as text: nothing is converted. Both can be given: `csv: { encoding: "ISO-8859-1", col_sep: ";" }`.
 
 SheetKit is a sister project of [fitkit](https://github.com/scarhand/fitkit) (FIT), [tcxkit](https://github.com/scarhand/tcxkit) (TCX) and [gpxkit](https://github.com/scarhand/gpxkit) (GPX), and shares their reader contract. Workbooks:
 
@@ -45,11 +45,17 @@ cell.number_format                   # => "m:ss"
 - Values exactly as stored next to typed values; a formula's saved result is used, and a formula without one has no value.
 - Nothing rounded away: times keep their seconds, whatever the number format shows.
 
+## Speed
+
+`rake bench` reads a synthetic workout log of 100,000 rows of 6 cells (shared strings, dates, numbers, split times and formulas). On a laptop with Ruby 4.0, reading every row of the `.xlsx` takes about 3 times as long as a bare Nokogiri SAX pass over the same sheet, or about 2 times with YJIT (10 to 11 s, or about 8 s); the same rows as CSV take 2 to 4 s. Rows are streamed, so memory stays flat whatever the sheet's length.
+
 ## Development
 
 ```sh
 bundle install
-bundle exec rake test
+bundle exec rake test    # includes 300 fuzz cases
+bundle exec rake fuzz    # 20,000 more (FUZZ_RUNS, FUZZ_SEED)
+bundle exec rake bench   # 100,000 rows (BENCH_ROWS)
 ```
 
 Requires Ruby 3.1 or newer. Runtime dependencies: Nokogiri, rubyzip and csv.
