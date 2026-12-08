@@ -10,10 +10,9 @@ require "sheetkit"
 reader = SheetKit::Reader.new("log.csv")   # a path, a Pathname or an IO
 reader.format                              # => :csv, from the bytes, never the name
 
-reader.each_row do |row|
-  row.number                               # => 2
-  row.cells.map(&:to_s)                    # => ["16-11", "Back squat", "57,5"]
-end
+row = reader.each_row.to_a[1]               # rows are streamed; each_row { |row| ... } too
+row.number                                 # => 2
+row.cells.map(&:to_s)                      # => ["16-11", "Back squat", "57,5"]
 reader.close
 ```
 

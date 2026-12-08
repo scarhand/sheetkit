@@ -18,8 +18,10 @@ Gem::Specification.new do |spec|
     "bug_tracker_uri" => "#{spec.homepage}/issues",
     "rubygems_mfa_required" => "true"
   }
-  spec.files = Dir.chdir(__dir__) do
-    Dir["lib/**/*.rb", "README.md", "SPECIFICATION.md", "CHANGELOG.md", "LICENSE"]
+  # Tracked files only, so nothing untracked under lib/ is shipped.
+  shipped = %w[README.md SPECIFICATION.md CHANGELOG.md LICENSE]
+  spec.files = IO.popen(%w[git ls-files -z], chdir: __dir__, &:read).split("\x0").select do |file|
+    (file.start_with?("lib/") && file.end_with?(".rb")) || shipped.include?(file)
   end
   spec.require_paths = ["lib"]
 

@@ -190,6 +190,40 @@ class QuirksTest < Minitest::Test
     assert_equal [%w[sep=ab c]], rows_of(io("sep=ab,c\n"))
   end
 
+  # The separator line with other line ends, marks and formats.
+  def test_a_separator_line_with_other_line_ends_and_formats
+    assert_equal [%w[a b], %w[1 2]], rows_of(io("sep=;\ra;b\r1;2\r"))
+    assert_equal [%w[a b], %w[1 2]], rows_of(io("﻿sep=;\r\na;b\r\n1;2\r\n".encode("UTF-16LE")))
+    assert_equal [["a;b", "c"]], rows_of(io("sep=;\na;b\tc\n"), format: :tsv)
+  end
+
+  # Only an exact separator line is one; anything else is a row.
+  def test_lines_that_are_not_a_separator_line
+    assert_equal [[" sep=;"], ["a"]], rows_of(io(" sep=;\na\n"), csv: { col_sep: "," })
+    assert_equal [["sep=; "], ["a"]], rows_of(io("sep=; \na\n"), csv: { col_sep: "," })
+    assert_equal [["sep="], ["a"]], rows_of(io("sep=\na\n"))
+    assert_equal [["sep=;"], ["a"]], rows_of(io("\"sep=;\"\na\n"), csv: { col_sep: "," })
+  end
+
+  # Rows after a separator line are numbered from 1 by every check.
+  def test_errors_after_a_separator_line_give_the_data_row
+    error = assert_raises(SheetKit::InvalidFileError) { rows_of(io("sep=;\r\na;b\r\nc;\x81\r\n".b)) }
+    assert_equal 2, error.row
+
+    error = assert_raises(SheetKit::LimitExceededError) { rows_of(io("sep=;\na;b\nc;d;e\n"), limits: { max_columns: 2 }) }
+    assert_equal 2, error.row
+  end
+
+  # A number whose digits are all zero is 0.0, with or without an exponent.
+  def test_negative_zero_is_zero
+    ["-0.0", "-.0", "-0.000", "-00.0", "-0e0", "-0.0e5"].each do |text|
+      data = %(<row r="1"><c r="A1"><v>#{text}</v></c></row>)
+      cell = SheetKit::Reader.new(io(WorkbookBuilder.build({ "Log" => data }))).each_row.first.cells.first
+
+      assert_equal ["0.0", "0"], [cell.value.to_s, cell.to_s], text
+    end
+  end
+
   # References in any form a writer uses: upper case, lower case, absolute.
   def test_cell_references_in_every_form
     data = %(<row r="7"><c r="A7"><v>1</v></c><c r="c7"><v>2</v></c><c r="$E$7"><v>3</v></c><c r="AA7"><v>4</v></c></row>)

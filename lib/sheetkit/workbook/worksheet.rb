@@ -474,8 +474,12 @@ module SheetKit
           if exponent && !Decimal.parts(text).is_a?(Array)
             invalid("A number is out of range", row: row, reference: reference)
           end
+          # A number whose digits are all zero is 0, never -0.0.
+          mantissa = exponent ? text[/\A[^eE]*/] : text
           value = if INTEGER.match?(text) then Integer(text, 10)
-                  elsif exponent && !text[/\A[^eE]*/].match?(/[1-9]/) then 0.0
+                  elsif !mantissa.match?(/[1-9]/) then 0.0
+                  # Float() warns on overflow and underflow; the exact value does not.
+                  elsif exponent then Decimal.rational(text).to_f
                   else Float(text)
                   end
           invalid("A number is not finite", row: row, reference: reference) unless value.is_a?(Integer) || value.finite?

@@ -51,20 +51,26 @@ module Fuzzer
     end
   end
 
-  # Reads everything a caller can ask for. Returns :read, or the
-  # SheetKit::Error class raised; anything else escapes.
+  # Reads everything a caller can ask for. Returns :read, the
+  # SheetKit::Error class raised, or [LimitExceededError, limit]; anything
+  # else escapes.
   def exercise(bytes)
     reader = SheetKit::Reader.new(StringIO.new(bytes), limits: LIMITS)
     reader.format
     reader.sheets.each do |sheet|
       reader.each_row(sheet) do |row|
-        row.cells.each { |cell| [cell.to_s, cell.value, cell.reference] }
+        row.cells.each do |cell|
+          [cell.to_s, cell.value, cell.raw_value, cell.kind, cell.reference, cell.number_format, cell.formula,
+           cell.formula_type, cell.array_formula_range, cell.shared_formula, cell.elapsed?, cell.cached?, cell.empty?]
+        end
         row.dense(3)
       end
       sheet.merged_ranges
       sheet.hidden_columns
     end
     :read
+  rescue SheetKit::LimitExceededError => e
+    [e.class, e.limit]
   rescue SheetKit::Error => e
     e.class
   end

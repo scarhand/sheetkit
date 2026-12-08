@@ -138,7 +138,7 @@ module SheetKit
 
         # The position is found only once the time is up.
         def check_clock
-          @clock.check!(source: @source_label, part: @part, **position) if @clock.exceeded?
+          @clock.exceeded!(source: @source_label, part: @part, **position) if @clock.exceeded?
         end
 
         def limit(name, message)

@@ -14,7 +14,10 @@ module SheetKit
     #   chosen encoding raises InvalidFileError.
     # - encoding: decides instead; only that encoding's mark is removed.
     #
-    # Lines are counted, so an error can say which line.
+    # Lines are counted, so an error can say which line. The text before a
+    # byte that is not valid is handed on first; the error is raised when
+    # reading reaches the byte, so its line counts only what was handed on
+    # (and not what #skip dropped).
     #
     # Decoded text is kept as bytes with a read position, so handing on a
     # line costs its own length, not the buffer's: lengths are in bytes, as
@@ -41,6 +44,7 @@ module SheetKit
         @started = false
         @encoding = encoding && Encoding.find(encoding.to_s)
         @converter = nil
+        @failed = false
       end
 
       # The next line, up to and including separator, or up to about limit
@@ -82,7 +86,7 @@ module SheetKit
       # About length bytes of what is left (whole characters), without
       # consuming them.
       def peek(length)
-        fill while left < length && !@eof
+        fill while left < length && !@eof && !@failed
         text(@position, whole(@position, [length, left].min, forward: false))
       end
 
@@ -112,6 +116,15 @@ module SheetKit
       # The 1-based line of the next character handed on.
       def line
         @lines + 1
+      end
+
+      # Drops length bytes of text without counting its lines, so rows are
+      # numbered as if it were not there (Excel's sep= line).
+      def skip(length)
+        fill while left < length && !@eof
+        dropped = take([length, left].min)
+        @lines -= dropped.count("\n")
+        nil
       end
 
       private
@@ -162,6 +175,7 @@ module SheetKit
 
       # Reads and decodes the next chunk; false at the end of the input.
       def fill
+        invalid(line_at_end) if @failed
         return false if @eof
 
         chunk = @stream.read(CHUNK_BYTES)
@@ -226,18 +240,18 @@ module SheetKit
         complete, rest = split_utf8(bytes)
         @raw = rest
         text = complete.force_encoding(Encoding::UTF_8)
-        unless text.valid_encoding?
-          bad = text.each_char.find_index { |char| !char.valid_encoding? }
-          invalid(line_at_end + text.each_char.first(bad).count("\n"))
-        end
-        text
+        return text if text.valid_encoding?
+
+        @failed = true
+        @raw = "".b
+        text.each_char.take_while(&:valid_encoding?).join
       end
 
       def convert(bytes)
         @converter ||= Encoding::Converter.new(@encoding, Encoding::UTF_8)
         output = +""
         result = @converter.primitive_convert(bytes.dup, output, nil, nil, partial_input: true)
-        invalid(line_at_end + output.count("\n")) unless result == :source_buffer_empty
+        @failed = true unless result == :source_buffer_empty
         output.force_encoding(Encoding::UTF_8)
       rescue Encoding::ConverterNotFoundError
         raise ArgumentError, "No converter from #{@encoding} to UTF-8"
@@ -252,11 +266,11 @@ module SheetKit
         end
 
         if @encoding == Encoding::UTF_8 || @encoding.nil?
-          invalid(line_at_end) unless @raw.empty?
+          @failed = true unless @raw.empty?
         elsif @converter
           output = +""
           result = @converter.primitive_convert("".b, output, nil, nil)
-          invalid(line_at_end) unless result == :finished
+          @failed = true unless result == :finished
           append(output.force_encoding(Encoding::UTF_8))
         end
       end

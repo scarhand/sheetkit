@@ -25,7 +25,7 @@ module SheetKit
         @decoder = Decoder.new(stream, encoding: options[:encoding], source_label: source_label)
         sample = @decoder.peek(SAMPLE_BYTES)
         if (hint = SEPARATOR_HINT.match(sample))
-          @decoder.read(hint[0].bytesize)
+          @decoder.skip(hint[0].bytesize)
           sample = @decoder.peek(SAMPLE_BYTES)
         end
         @row_sep = options[:row_sep] || Dialect.row_separator(sample)

@@ -14,8 +14,8 @@ class ReadmeTest < Minitest::Test
       documented "reader.format                              # => :csv, from the bytes, never the name", reader.format
 
       row = reader.each_row.to_a[1]
-      documented "  row.number                               # => 2", row.number
-      documented '  row.cells.map(&:to_s)                    # => ["16-11", "Back squat", "57,5"]', row.cells.map(&:to_s)
+      documented "row.number                                 # => 2", row.number
+      documented 'row.cells.map(&:to_s)                      # => ["16-11", "Back squat", "57,5"]', row.cells.map(&:to_s)
       reader.close
     end
   end
