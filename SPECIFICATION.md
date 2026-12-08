@@ -1,6 +1,6 @@
 # SheetKit — Project Specification
 
-**Status:** Approved by the maintainer on 2026-12-07, and amended the same day after a review (findings on PR #1)
+**Status:** Approved by the maintainer on 2026-12-07, and amended the same day after a review (findings on PR #1). Amended for 0.2.0 (`shows_date?`, #6) and for 0.3.0 (the opt-in formula evaluator, section 6.7, #8)
 **Project type:** Read-only Ruby library for spreadsheet files: CSV, TSV, `.xlsx` and `.xlsm`
 **Gem name:** `sheetkit` (free on RubyGems on 2026-12-07)
 **Ruby namespace / require path:** `SheetKit` / `require "sheetkit"`
@@ -18,8 +18,9 @@ The library exposes:
 1. A `Reader` that lists a workbook's sheets and streams the rows of one sheet.
 2. `Cell`s that keep the value exactly as stored next to a typed value, the cell's number format, its formula and whether the file holds a saved result for it.
 3. A canonical text for every cell that never shows less than the file stores: dates in ISO 8601, times and durations with their seconds.
+4. From 0.3.0, on request, values for formulas the file stores without a result, computed from an allow-list of functions and marked as computed (section 6.7).
 
-The library must not create, modify, rewrite, repair, calculate or recalculate spreadsheets.
+The library must not create, modify, rewrite, repair or recalculate spreadsheets. It calculates only what section 6.7 allows, and only when asked.
 
 ## 2. Goals
 
@@ -27,7 +28,7 @@ The library must not create, modify, rewrite, repair, calculate or recalculate s
 - Stream: memory use must not grow with the number of rows unless the caller keeps them. A workbook's shared-string table is held in memory, within limits. Nothing is allocated from what a file claims about its own size (a `<dimension>` element, a directory's sizes).
 - Treat every file as untrusted input: no network access, no files written except one temporary copy (section 6.1), no macros or external content read, no DTDs, and enforced limits on size, compression ratio, rows, columns, cells, text and time.
 - Keep the value exactly as stored next to every typed value.
-- Never compute, estimate or fill in a value the file does not hold. A formula's saved result is used as stored; a formula without one has no value.
+- Never compute, estimate or fill in a value the file does not hold, unless the caller asks for formula evaluation (section 6.7); a computed value is always marked as computed. A formula's saved result is used as stored; without evaluation, a formula without one has no value.
 - Never lose what the file stores through formatting: a time stored to the second keeps its seconds, and a date stored with a time keeps the time, whatever the number format shows.
 - Raise useful, explicit exceptions that say which part of the file and which row or cell.
 - Few runtime dependencies: Nokogiri (SAX), rubyzip and csv. Only `SheetKit::Error` subclasses escape, plus `ArgumentError` for bad arguments (section 9).
@@ -35,7 +36,7 @@ The library must not create, modify, rewrite, repair, calculate or recalculate s
 ## 3. Non-goals
 
 - Writing or editing spreadsheets.
-- Evaluating formulas. A later milestone may add an opt-in, allow-listed evaluator (decision 5, section 13); it is not part of 0.1.
+- Evaluating formulas by default, recalculating formulas that have a saved result, or evaluating anything beyond the allow-list and rules of section 6.7 (decision 5, section 13).
 - Reproducing Excel's display exactly, including locale-dependent formats (section 6.5).
 - Legacy `.xls` (BIFF), binary `.xlsb`, OpenDocument `.ods`, Apple Numbers, add-ins (`.xlam`). They are recognised and refused with a reason (section 7).
 - Password-protected (encrypted) workbooks: recognised and refused.
@@ -101,7 +102,8 @@ end
 reader.close
 ```
 
-- `Reader.new(source, format: nil, close_io: false, source_label: nil, limits: Limits::DEFAULT, csv: {})`.
+- `Reader.new(source, format: nil, close_io: false, source_label: nil, limits: Limits::DEFAULT, csv: {}, evaluate: false)`.
+  - `evaluate:` is `false`, `true` or `{ functions: [...] }` (section 6.7, since 0.3.0); anything else raises `ArgumentError`.
   - `source` is a path, a `Pathname` or an IO-like object that responds to `read`.
   - `limits:` is a `Limits` or a Hash of its keywords (missing keys keep their defaults).
   - `csv:` takes `encoding:`, `col_sep:` and `row_sep:` (section 6.6); any other key raises `ArgumentError`.
@@ -169,6 +171,8 @@ cell.cached?                # true when the file stores a value for the cell
 cell.missing_result?        # formula? && !cached?
 cell.elapsed?               # true for a :time with an elapsed format ([h], [m], [s])
 cell.shows_date?            # false for a :date or :date_time whose format shows a time and no date (since 0.2.0)
+cell.computed?              # true when SheetKit evaluated the formula (section 6.7, since 0.3.0)
+cell.not_evaluated_reason   # :function, :external, :name, :unsupported, :circular, :dependency, :limit or nil
 cell.to_s                   # canonical text (section 6.5)
 ```
 
@@ -198,8 +202,9 @@ cell.to_s                   # canonical text (section 6.5)
   - An array formula's anchor stores the text and the range (`ref`). Every cell of the range gets `formula_type` `:array` and `array_formula_range`; only the anchor has `formula`.
   - The range of an array formula or data table starts at its anchor cell, and ranges never overlap, as in Excel; otherwise `InvalidFileError`. So a cell is matched to its range with one lookup.
   - A data table (`t="dataTable"`) gives `formula_type` `:data_table` and no `formula`.
-  - A formula's typed value is its saved result. Without one, `value` and `raw_value` are nil and `kind` is `:empty`.
-- **`cached?`** is true when the file stores a value for the cell, with or without a formula; false for empty cells and formulas without a saved result.
+  - A formula's typed value is its saved result. Without one, `value` and `raw_value` are nil and `kind` is `:empty`, unless the caller asked for evaluation and SheetKit computed it (section 6.7).
+- **`cached?`** is true when the file stores a value for the cell, with or without a formula; false for empty cells and formulas without a saved result, also when SheetKit computed one (section 6.7).
+- **`computed?`** is true only for a formula SheetKit evaluated (section 6.7); `not_evaluated_reason` says why one was not. Both are false and nil without `evaluate:`.
 - **Empty**: a cell the file lists without a value or formula, and a gap cell from `row[]` or `dense`.
 
 ### 6.5 Number formats and canonical text
@@ -247,7 +252,7 @@ A custom format in the styles part (`numFmt`) wins over the built-in meaning of 
   - elapsed seconds (`[s]`, `[ss]`): total seconds (`4500`);
   - otherwise `m:ss` (`1:32`, `0:45`).
 - Fractions of a second: as many digits as the format shows after the seconds, up to 3 (`ss.00` shows `0:45.30`, `ss.0000` shows `0:45.300`), or more when the value has them, with trailing zeros beyond the format's digits trimmed (`m:ss` with 45.3 s is `0:45.3`). A serial's time is held to the millisecond; a `t="d"` time shows every digit it stores (`00:00:45.9996` is `0:45.9996`), as `WallTime#to_s` does.
-- Empty cells, and formulas without a saved result, are `""`.
+- Empty cells, and formulas without a saved result that SheetKit did not compute, are `""`.
 
 ### 6.6 CSV and TSV
 
@@ -263,6 +268,82 @@ A custom format in the styles part (`numFmt`) wins over the built-in meaning of 
 - **Records**: `row.number` counts records, from 1, so a quoted line end does not advance it. A blank line is a row with no cells. An empty field and a quoted empty string (`""`) are both `:empty` cells.
 - **Values**: every other field is a `:string` with its text. Nothing is converted.
 - **Limits**: `max_rows`, `max_columns`, `max_cells` and `max_cell_bytes` apply to delimited text as to sheets.
+
+### 6.7 Formula evaluation (opt-in, since 0.3.0)
+
+By default SheetKit computes nothing: a formula without a saved result has no value (section 6.4). A caller can ask SheetKit to evaluate such formulas, within the rules below (decision 5, section 13).
+
+```ruby
+reader = SheetKit::Reader.new("log.xlsx", evaluate: true)          # the whole allow-list
+reader = SheetKit::Reader.new("log.xlsx", evaluate: { functions: %w[SUM IF] })
+
+cell = reader.each_row("Log").first.cells.last  # =SUM(B1:D1), stored without a result
+cell.computed?              # true: SheetKit computed the value
+cell.cached?                # false: the file stores no value
+cell.value                  # 175.0
+cell.raw_value              # nil: nothing was stored
+cell.to_s                   # "175"
+```
+
+**Scope:**
+
+- `evaluate:` is `false` (the default), `true`, or `{ functions: [...] }`. A list narrows the allow-list to the names given (any case); a name not on the allow-list raises `ArgumentError`. The operators are always allowed. `evaluate:` has no effect on CSV and TSV, whose text is never a formula.
+- Only formulas without a saved result are evaluated. A saved result is always used as stored, never recomputed, also when another formula refers to it.
+- Only normal and shared formulas. Array formulas and data tables are not evaluated.
+- Only the same workbook. SheetKit never follows or evaluates references to other workbooks (`[1]Log!A1`, `'[Book.xlsx]Log'!A1`), DDE or RTD links (`App|Topic!Item`), external or defined names, structured references (`Table1[Distance]`), data connections or queries.
+- Deterministic: the same file and options always give the same values. No volatile function (`NOW`, `TODAY`, `RAND`, `RANDBETWEEN`, `OFFSET`, `INDIRECT`, `CELL`, `INFO`) and no web function (`WEBSERVICE`, `FILTERXML`) is on the allow-list.
+
+**Formulas read.** The formula text of section 6.4 (without a leading `=`), in A1 style, with:
+
+- numbers (`57.5`, `1E3`), strings in double quotes (`""` is a quote), `TRUE`, `FALSE` and the error literals (`#DIV/0!`, `#N/A`, `#NAME?`, `#NULL!`, `#NUM!`, `#REF!`, `#VALUE!`);
+- cell references, relative or absolute (`B2`, `$B$2`); ranges (`B2:D9`); whole columns (`B:B`, `B:D`) and whole rows (`2:2`); each optionally on another sheet of the same workbook (`Log!B2`, `'Week 1'!B:B`, quotes doubled inside a quoted name);
+- the operators, by Excel's precedence from high to low: the reference range `:`; negation and unary plus; percent `%`; `^`; `*` and `/`; `+` and `-`; the comparisons `=`, `<>`, `<`, `>`, `<=`, `>=`. Operators of the same level go left to right, so `-2^2` is 4 and `2^3^2` is 64, as in Excel;
+- parentheses, and calls of the allow-listed functions with their arguments separated by commas.
+
+Anything else is not evaluated, with a reason (below): other functions, names, the `&` operator, array constants (`{1,2}`), the union and intersection operators, R1C1 references, and a reference to a sheet the workbook does not list as a worksheet.
+
+**The allow-list:** `SUM`, `AVERAGE`, `MIN`, `MAX`, `COUNT`, `ROUND` and `IF`. A new release may add functions; it never changes what a listed function gives.
+
+**Values.** An evaluated expression is a number (a `Float`, an IEEE 754 double as in Excel), a string, a boolean, an error, or empty:
+
+- A referenced cell gives its value as SheetKit reads it: a number is its stored number (a serial under a date or time format, never the date), a string its text, a boolean, an error, or a formula's saved result. An empty cell, or a cell the file does not store, is empty. A referenced formula without a saved result is evaluated first (a dependency). A `t="d"` value is not converted: a formula that uses one is not evaluated (`:unsupported`). Hidden rows, columns and sheets are read like any other.
+- Arithmetic and `^`: an empty value is 0, `TRUE` 1 and `FALSE` 0. A string that is a plain decimal number (optional sign, digits, an optional point and digits, an optional exponent, nothing else after trimming spaces) is that number. Any other string is not evaluated (`:unsupported`), because Excel would convert it by the locale (dates, times, percentages, currencies, decimal commas) and SheetKit never guesses a locale.
+- Division by zero gives `#DIV/0!`. A result that is not finite, `0^0`, and a negative number to a fractional power give `#NUM!`. `-0.0` is 0.
+- Comparisons: numbers sort before strings, and strings before booleans, as in Excel. Strings compare without regard to case; a comparison of two strings by `<`, `>`, `<=` or `>=` is evaluated only when both are ASCII (`:unsupported` otherwise, since Excel's order of other characters depends on the locale). An empty value compares as 0 with a number, `""` with a string and `FALSE` with a boolean.
+- An error in an operand is the result: the first one, left to right.
+- `SUM`, `AVERAGE`, `MIN`, `MAX` and `COUNT` take numbers, references and ranges. In a reference or range only numbers count; strings, booleans and empty cells are skipped. A direct argument counts as the arithmetic rules convert it. An error in an argument or a range is the result, except in `COUNT`, which counts only numbers and skips errors. `AVERAGE` without numbers gives `#DIV/0!`; `MIN` and `MAX` without numbers give 0.
+- `ROUND(number, digits)` rounds half away from zero on the shortest decimal that gives back the double (`ROUND(2.675, 2)` is 2.68, as in Excel); `digits` is truncated towards zero and may be negative.
+- `IF(condition, then, else)`: a number is true unless 0, an empty value is false, a string gives `#VALUE!`. Only the branch chosen is evaluated, so a formula in the other branch is never a dependency. A missing `else` gives `FALSE`; a missing `then` gives 0.
+- Arguments in the wrong number for the function are not evaluated (`:unsupported`).
+
+**Shared formulas.** A cell of a shared formula is evaluated from the master's text with its references moved by the cell's offset from the master; `$` parts do not move (decision 6). A reference moved off the sheet is `#REF!`, as in Excel.
+
+**Results.** A computed value is typed like a stored one, by the cell's number format (sections 6.4 and 6.5): a number is `:number`, `:date`, `:time` or `:date_time`, from the exact value of the shortest decimal that gives back the double; a string is `:string`, a boolean `:boolean`, an error `:error`. For each evaluated cell:
+
+- `computed?` is true, `cached?` false and `missing_result?` true; `raw_value` is nil, because the file stores nothing;
+- `to_s` of a number is that shortest decimal as a plain decimal (`0.30000000000000004`), with the rules of section 6.5 for percentages, dates and times. It may differ from Excel's saved result in the last binary digit, because Excel applies corrections of its own; SheetKit applies none.
+
+A formula that is not evaluated keeps no value (`kind` `:empty`), as without `evaluate:`, and `cell.not_evaluated_reason` says why:
+
+| Reason | When |
+|---|---|
+| `:function` | a function that is not on the allow-list, or not on the caller's narrowed list |
+| `:external` | a reference to another workbook, or a DDE or RTD link |
+| `:name` | a defined, external or structured name |
+| `:unsupported` | anything else the rules above do not evaluate: the `&`, union or intersection operators, array constants, R1C1, an unknown sheet, an array formula or data table, a `t="d"` value, a string Excel would convert by locale, a comparison of non-ASCII strings, a wrong number of arguments, text that is not a formula |
+| `:circular` | the cell is part of a circular reference |
+| `:dependency` | a cell it needs was not evaluated |
+| `:limit` | an evaluation limit (section 8) was reached |
+
+`not_evaluated_reason` is nil for every other cell, and for every cell when `evaluate:` is off. A computed error (`#DIV/0!`) is a result, not a failure: the cell is `:error`, `computed?` true, with no reason.
+
+**How references are found.** Rows stay streamed. With `evaluate:` on, `each_row` first reads the sheet once to find its formulas without a saved result. When there are none, it streams the rows as without `evaluate:`. Otherwise, before the first row is yielded:
+
+1. The references of those formulas are collected, and the sheets they point into are read again, keeping only the cells inside the referenced ranges (a whole column or row keeps only the cells the sheet stores in it). Referenced formulas without a saved result add their own references, and their sheets are read again, until nothing new is needed; each round is one level of dependency.
+2. The formulas are evaluated in dependency order. A circular reference makes each of its cells `:circular`, and the cells that need them `:dependency`.
+3. The sheet is streamed with the computed values in place.
+
+Every pass counts towards `max_seconds`, and towards the other reading limits as a pass of its own. Only cells referenced are held, within `max_evaluation_cells`; a sheet whose formulas all have saved results costs one extra pass.
 
 ## 7. Recognised formats and refusals
 
@@ -315,6 +396,13 @@ Files come from users and third parties. The reader must:
   - `max_cells` (default 20,000,000): cells stored in one sheet, or fields of delimited text, read in one pass. Gap cells made by `row[]` and `dense` are made only on request and are not counted.
   - `max_cell_bytes` (default 128 KB): text of one cell value, inline string, shared-string item (as it is read, referenced or not), formula, sheet name or CSV field. Excel allows 32,767 characters.
   - `max_seconds` (default none): reading time on a monotonic clock, excluding the caller's block; checked for each CSV record; every 4,096 XML elements, after each XML element that ends at depth 3 or less (a row, a column range, a number format) and when a part ends; and after each number format is read.
+  - With `evaluate:` on (section 6.7), for one `each_row`:
+    - `max_evaluation_cells` (default 1,000,000): cells held for references, over all rounds;
+    - `max_evaluation_depth` (default 64): levels of dependency, which also bounds the rounds of passes;
+    - `max_evaluation_steps` (default 10,000,000): values read while evaluating, counting each cell of a range every time a formula reads it;
+    - `max_evaluated_formulas` (default 100,000): formulas evaluated, dependencies included.
+
+    Reaching one of these does not raise: the formulas not yet evaluated are `:limit`, the others keep their values, and the rows are read as usual.
   - `nil` switches a limit off; `Limits.none` switches all off. Applications set tighter values for their own needs.
 - Never include cell content in exception messages; positions, part names and limits only.
 
@@ -350,6 +438,7 @@ Names match fitkit, tcxkit and gpxkit where the meaning matches.
 - Assert values, kinds, canonical text and error classes, not merely that reading succeeds.
 - Each bug fix gets a regression test.
 - Fuzzing: a seeded mutator flips, cuts, repeats and inserts bytes in synthetic workbooks and delimited text, and replaces attribute values and text in well-formed parts. Every case must read or raise a `SheetKit::Error` within the time limit; 300 cases run with the suite, `rake fuzz` runs more, and a failure names its seed.
+- Formula evaluation (section 6.7): each rule, operator and function, its errors and edge cases (empty values, booleans, numeric text, `ROUND` halves, `IF` branches not taken, the precedence of `-` and `^`), each reason for not evaluating, shared formulas moved off the sheet, forward and cross-sheet references, whole columns and rows, a narrowed allow-list, and hostile cases: long dependency chains, circular references of one and many cells, wide ranges read by many formulas, external references and DDE links, and each evaluation limit. Without `evaluate:`, nothing changes.
 - `rake bench` times a synthetic 100,000-row sheet as `.xlsx` and CSV, next to a bare Nokogiri SAX pass. The README examples are run as tests.
 
 ## 11. Compatibility and packaging
@@ -365,6 +454,7 @@ Names match fitkit, tcxkit and gpxkit where the meaning matches.
 - **M2 — Workbooks:** sheets, shared strings, styles, rows and cells with their types, formulas and saved results, both date systems, hidden rows, columns and sheets, merged ranges.
 - **M3 — Number formats:** the built-in table checked against ECMA-376, the tokeniser, date and time detection, `WallTime`, percentages and `to_s`.
 - **M4 — Hardening and release:** quirks of real exporters (Excel, LibreOffice, Google Sheets, Numbers, and libraries such as openpyxl), reproduced synthetically; fuzz tests; a benchmark on a 100,000-row sheet; README examples verified; first release on approval.
+- **M5 — Formula evaluation (0.3.0):** the opt-in evaluator of section 6.7 with its limits: the formula parser, the allow-list, index passes for references, shared formulas, results and reasons; fuzz cases for formulas; released as 0.3.0 on approval.
 
 ## 13. Decisions (approved 2026-12-07)
 
@@ -372,6 +462,6 @@ Names match fitkit, tcxkit and gpxkit where the meaning matches.
 2. **Delimiter and encoding detection.** Decided as in section 6.6: detection by default, overridable, with comma and Windows-1252 as the fallbacks.
 3. **Date-times without a time zone.** Decided: `SheetKit::WallTime` (date and seconds of the day), never a `Time`, so the gem never guesses a zone.
 4. **Canonical text instead of Excel's display.** Decided as in section 6.5: unambiguous and lossless, rather than locale-dependent and rounded.
-5. **Formula evaluation.** Decided: not in 0.1. A later opt-in evaluator may compute a formula without a saved result from an allow-list of functions over cells in the same workbook, never following external references, with limits; its results would be marked as computed by SheetKit, never as stored.
+5. **Formula evaluation.** Decided: not in 0.1. A later opt-in evaluator may compute a formula without a saved result from an allow-list of functions over cells in the same workbook, never following external references, with limits; its results would be marked as computed by SheetKit, never as stored. Amended 2026-12-08 (#8): specified in section 6.7 for 0.3.0 (M5). References are found by extra passes that hold only the cells referenced, within limits, so rows stay streamed. The allow-list is fixed in the gem; a caller may narrow it, never widen it. Whole-column and whole-row references are evaluated over the cells the sheet stores. A computed error is a result. Reaching an evaluation limit leaves the formulas unevaluated rather than raising.
 6. **Shared formulas.** Decided: report the shared index, the master cell and the master's text; translating references is left to the caller, or to the evaluator of decision 5.
 7. **OpenDocument (`.ods`).** Decided: refused in 0.1, possibly added later in the same API.
