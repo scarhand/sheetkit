@@ -211,6 +211,8 @@ module SheetKit
           @cells_read = 0
           @shared = {}
           @coverings = Coverings.new
+          # Column indexes of upper-case column letters seen in this sheet.
+          @letters = {}
         end
 
         def start(name, attributes)
@@ -270,7 +272,7 @@ module SheetKit
           limit(:max_rows, "More than #{max} rows", row: number) if max && number > max
 
           @row = { number: number, hidden: TRUE_VALUES.include?(attributes["hidden"].to_s.downcase), cells: [],
-                   columns: {}, last_column: -1 }
+                   columns: {}, last_column: -1, suffix: number.to_s }
           @coverings.start_row(number)
         end
 
@@ -283,10 +285,8 @@ module SheetKit
 
         def start_cell(attributes)
           number = @row[:number]
-          if attributes["r"]
-            row, column = Reference.parse(attributes["r"])
-            invalid("A cell reference is not valid", row: number) unless row
-            invalid("A cell reference is outside its row", row: number) unless row == number
+          if (stored = attributes["r"])
+            column = column_of(stored)
           else
             column = @row[:last_column] + 1
           end
@@ -305,6 +305,25 @@ module SheetKit
           @row[:last_column] = column
           @cell = { column: column, type: attributes["t"], style: attributes["s"], value: nil, formula: nil,
                     formula_text: nil, inline: nil }
+        end
+
+        # The column of a cell reference in the current row. A reference of
+        # upper-case letters and the row number is looked up by its letters;
+        # any other form is parsed in full.
+        def column_of(stored)
+          suffix = @row[:suffix]
+          if stored.end_with?(suffix) && (length = stored.bytesize - suffix.bytesize).between?(1, 3)
+            letters = stored.byteslice(0, length)
+            column = @letters[letters]
+            return column if column
+            return @letters[letters] = Reference.column_index(letters) if letters.match?(/\A[A-Z]+\z/)
+          end
+
+          number = @row[:number]
+          row, column = Reference.parse(stored)
+          invalid("A cell reference is not valid", row: number) unless row
+          invalid("A cell reference is outside its row", row: number) unless row == number
+          column
         end
 
         def start_in_cell(name, attributes)
@@ -450,15 +469,23 @@ module SheetKit
           return empty if text.empty?
 
           invalid("A number is not valid", row: row, reference: reference) unless NUMBER.match?(text)
-          exact = Decimal.rational(text)
-          invalid("A number is out of range", row: row, reference: reference) unless exact
+          # Only an exponent can move the point out of range (Decimal).
+          exponent = text.include?("e") || text.include?("E")
+          if exponent && !Decimal.parts(text).is_a?(Array)
+            invalid("A number is out of range", row: row, reference: reference)
+          end
+          # A number whose digits are all zero is 0, never -0.0.
+          mantissa = exponent ? text[/\A[^eE]*/] : text
           value = if INTEGER.match?(text) then Integer(text, 10)
-                  elsif exact.zero? then 0.0
+                  elsif !mantissa.match?(/[1-9]/) then 0.0
+                  # Float() warns on overflow and underflow; the exact value does not.
+                  elsif exponent then Decimal.rational(text).to_f
                   else Float(text)
                   end
           invalid("A number is not finite", row: row, reference: reference) unless value.is_a?(Integer) || value.finite?
 
-          if format && (format.date? || format.time?) && (typed = Serial.type(exact, format, date1904: @date1904))
+          if format && (format.date? || format.time?) &&
+             (typed = Serial.type(Decimal.rational(text), format, date1904: @date1904))
             return { kind: typed[0], value: typed[1], raw_value: stored, elapsed: typed[0] == :time && format.elapsed? }
           end
 

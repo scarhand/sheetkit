@@ -254,6 +254,7 @@ A custom format in the styles part (`numFmt`) wins over the built-in meaning of 
   - Without a mark, the first byte that is not ASCII decides, wherever it is: a valid UTF-8 sequence there means UTF-8, anything else Windows-1252. The decision never needs the whole file in memory.
   - `csv: { encoding: "ISO-8859-1" }` decides instead. A byte-order mark of that encoding is removed; any other leading bytes are text.
   - Text is returned in UTF-8. A byte that is not valid in the chosen encoding, including the five bytes Windows-1252 leaves undefined (0x81, 0x8D, 0x8F, 0x90, 0x9D), raises `InvalidFileError` with its line.
+- **Separator line**: a first line of `sep=` and one character (`sep=;`), which Excel reads and writes, names the delimiter unless `csv: { col_sep: }` or `:tsv` decides, and is not a row: `row.number` 1 is the line after it, and errors count rows from there. The line must be exactly `sep=` and one character other than a quote or line end, any case, at the very start of the text (after a byte-order mark); anything else is a row. So a single-column file whose first value is `sep=` and one character loses that row.
 - **Row separator**: the first line end in the first 64 KB of text, CRLF, LF or CR; LF when there is none. `csv: { row_sep: "\r\n" }` decides instead.
 - **Delimiter**: tabs for `:tsv`. Otherwise the candidates are comma, semicolon, tab and vertical bar, tried on the first 20 non-empty physical lines of the first 64 KB of text (a quoted line end may split a record across lines; the sample does not join them). For each candidate, each line's field count is counted outside double quotes; the candidate's modal count must be at least 2, and its score is the share of lines with that count. The highest score wins; a tie goes to semicolon, then tab, comma and bar. A higher field count does not break ties, because a semicolon file with decimal commas (`57,5;60,0`) splits more often on commas. Comma when no candidate qualifies, as for a single column. `csv: { col_sep: ";" }` decides instead (decision 2).
 - **Quotes**: Ruby's `csv` with `quote_char: '"'` and `liberal_parsing: true`, and `max_field_size` set to `max_cell_bytes`. Quotes follow RFC 4180; a quote inside an unquoted field (`5" box`) is kept as text. A quoted field that is never closed raises `InvalidFileError` with the row where it starts, or `LimitExceededError` (`:max_cell_bytes`) as soon as it grows past that limit.
@@ -346,6 +347,8 @@ Names match fitkit, tcxkit and gpxkit where the meaning matches.
 - Every error raised by rubyzip, Zlib, Nokogiri, csv or Ruby's encodings on a bad file arrives as a `SheetKit::Error`.
 - Assert values, kinds, canonical text and error classes, not merely that reading succeeds.
 - Each bug fix gets a regression test.
+- Fuzzing: a seeded mutator flips, cuts, repeats and inserts bytes in synthetic workbooks and delimited text, and replaces attribute values and text in well-formed parts. Every case must read or raise a `SheetKit::Error` within the time limit; 300 cases run with the suite, `rake fuzz` runs more, and a failure names its seed.
+- `rake bench` times a synthetic 100,000-row sheet as `.xlsx` and CSV, next to a bare Nokogiri SAX pass. The README examples are run as tests.
 
 ## 11. Compatibility and packaging
 

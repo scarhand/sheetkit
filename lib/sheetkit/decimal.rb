@@ -16,6 +16,8 @@ module SheetKit
     MAX_SHIFT = 400
     # Exponents with more digits than this are out of range unread.
     EXPONENT_DIGITS = 18
+    # Text that is already a plain decimal (apart from -0).
+    PLAIN = /\A-?(?:0|[1-9]\d*)(?:\.\d*[1-9])?\z/
 
     module_function
 
@@ -60,6 +62,8 @@ module SheetKit
     # right (2 for a percentage). Text that is not a number in range is
     # returned as it is.
     def plain(text, shift: 0)
+      return text.dup if shift.zero? && text.is_a?(String) && PLAIN.match?(text) && text != "-0"
+
       parts = parts(text)
       return text.to_s unless parts.is_a?(Array)
 

@@ -19,8 +19,11 @@ module SheetKit
 
     # Raises LimitExceededError once the time is up.
     def check!(**context)
-      return unless exceeded?
+      exceeded!(**context) if exceeded?
+    end
 
+    # Raises LimitExceededError, once exceeded? has said the time is up.
+    def exceeded!(**context)
       raise LimitExceededError.new("Reading took more than #{@max_seconds} s", limit: :max_seconds, **context)
     end
 

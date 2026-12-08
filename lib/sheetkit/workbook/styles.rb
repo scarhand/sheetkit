@@ -3,8 +3,10 @@
 module SheetKit
   module Workbook
     # The number format of each cell format (cellXfs) in the styles part
-    # (SPECIFICATION.md, sections 5.3 and 6.5). A custom format (numFmt)
-    # wins over the built-in code of its id. Internal API.
+    # (SPECIFICATION.md, sections 5.3 and 6.5). A custom format (numFmt in
+    # numFmts) wins over the built-in code of its id; the numFmt of a
+    # differential format (dxf, for conditional formatting) is not one.
+    # Internal API.
     class Styles < XML::Parser::Handler
       # Built-in codes (ECMA-376 Part 1, 18.8.30). Other ids have no code:
       # applications and locales decide them, so SheetKit does not guess.
@@ -57,18 +59,23 @@ module SheetKit
         @custom = {}
         @format_ids = []
         @in_cell_formats = false
+        @in_number_formats = false
       end
 
       def start(name, attributes)
         case name
-        when "numFmt" then custom(attributes)
+        when "numFmts" then @in_number_formats = true
+        when "numFmt" then custom(attributes) if @in_number_formats
         when "cellXfs" then @in_cell_formats = true
         when "xf" then cell_format(attributes) if @in_cell_formats
         end
       end
 
       def finish(name)
-        @in_cell_formats = false if name == "cellXfs"
+        case name
+        when "cellXfs" then @in_cell_formats = false
+        when "numFmts" then @in_number_formats = false
+        end
       end
 
       # Each distinct code is read once, with the clock checked after each.

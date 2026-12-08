@@ -97,7 +97,7 @@ module SheetKit
           @elements += 1
           limit(:max_depth, "Elements nest more than #{@max_depth} deep") if @max_depth && @depth > @max_depth
           limit(:max_elements, "More than #{@max_elements} elements") if @max_elements && @elements > @max_elements
-          @clock.check!(source: @source_label, part: @part, **position) if @clock && (@elements % CLOCK_ELEMENTS).zero?
+          check_clock if @clock && (@elements % CLOCK_ELEMENTS).zero?
 
           attributes = {}
           attrs.each { |attribute| attributes[attribute.localname] = attribute.value }
@@ -108,7 +108,7 @@ module SheetKit
           depth = @depth
           @depth -= 1
           @handler.finish(name)
-          @clock.check!(source: @source_label, part: @part, **position) if @clock && depth <= CLOCK_DEPTH
+          check_clock if @clock && depth <= CLOCK_DEPTH
         end
 
         def characters(string)
@@ -135,6 +135,11 @@ module SheetKit
         def warning(_message); end
 
         private
+
+        # The position is found only once the time is up.
+        def check_clock
+          @clock.exceeded!(source: @source_label, part: @part, **position) if @clock.exceeded?
+        end
 
         def limit(name, message)
           raise LimitExceededError.new(message, limit: name, source: @source_label, part: @part, **position)
