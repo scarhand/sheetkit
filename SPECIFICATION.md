@@ -300,7 +300,7 @@ cell.to_s                   # "175"
 - the operators, by Excel's precedence from high to low: the reference range `:`; negation and unary plus; percent `%`; `^`; `*` and `/`; `+` and `-`; the comparisons `=`, `<>`, `<`, `>`, `<=`, `>=`. Operators of the same level go left to right, so `-2^2` is 4 and `2^3^2` is 64, as in Excel;
 - parentheses, and calls of the allow-listed functions with their arguments separated by commas.
 
-Anything else is not evaluated, with a reason (below): other functions, names, the `&` operator, array constants (`{1,2}`), the union and intersection operators, R1C1 references, and a reference to a sheet the workbook does not list as a worksheet.
+Anything else is not evaluated, with a reason (below): other functions, names, the `&` operator, array constants (`{1,2}`), the union, intersection and spill operators, R1C1 references, and a reference to a sheet the workbook does not list as a worksheet. Neither is formula text longer than 8,192 characters or nested more than 64 levels deep in parentheses and function calls (Excel's own limits), nor one whose operators chain or nest more than 1,000 deep, so reading a formula never recurses deeper than that.
 
 **The allow-list:** `SUM`, `AVERAGE`, `MIN`, `MAX`, `COUNT`, `ROUND` and `IF`. A new release may add functions; it never changes what a listed function gives.
 
@@ -330,7 +330,7 @@ A formula that is not evaluated keeps no value (`kind` `:empty`), as without `ev
 | `:function` | a function that is not on the allow-list, or not on the caller's narrowed list |
 | `:external` | a reference to another workbook, or a DDE or RTD link |
 | `:name` | a defined, external or structured name |
-| `:unsupported` | anything else the rules above do not evaluate: the `&`, union or intersection operators, array constants, R1C1, an unknown sheet, an array formula or data table, a `t="d"` value, a string Excel would convert by locale, a comparison of non-ASCII strings, a wrong number of arguments, text that is not a formula |
+| `:unsupported` | anything else the rules above do not evaluate: the `&`, union, intersection or spill operators, array constants, R1C1, text over the length, nesting or depth bounds, an unknown sheet, an array formula or data table, a `t="d"` value, a string Excel would convert by locale, a comparison of non-ASCII strings, a wrong number of arguments, text that is not a formula |
 | `:circular` | the cell is part of a circular reference |
 | `:dependency` | a cell it needs was not evaluated |
 | `:limit` | an evaluation limit (section 8) was reached |
