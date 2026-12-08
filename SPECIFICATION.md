@@ -168,6 +168,7 @@ cell.array_formula_range    # "C2:C9" for every cell of an array formula's range
 cell.cached?                # true when the file stores a value for the cell
 cell.missing_result?        # formula? && !cached?
 cell.elapsed?               # true for a :time with an elapsed format ([h], [m], [s])
+cell.shows_date?            # false for a :date or :date_time whose format shows a time and no date (since 0.2.0)
 cell.to_s                   # canonical text (section 6.5)
 ```
 
@@ -189,6 +190,7 @@ cell.to_s                   # canonical text (section 6.5)
   - `:time`: a `Rational` number of seconds, for a time format without a date: an elapsed format (`[h]:mm`, `[mm]:ss`, `[s]`) with any serial of 0 or more, or a non-elapsed format (`h:mm`, `m:ss`) with a serial from 0 to below 1. `elapsed?` is true for the elapsed formats only. A negative serial under a time or date format is `:number`.
   - **Seconds.** `seconds = serial * 86_400`, rounded to the nearest millisecond with ties to even (`Rational#round(3, half: :even)`), to remove the binary noise of a stored double (0.00106481481481481 is 92 s). Nothing coarser is ever rounded away.
   - **Roll-over.** A `:date_time` whose seconds round to 86,400 moves to 0 s on the next day. A non-elapsed `:time` whose seconds round to 86,400 keeps 86,400 s and is shown `24:00:00`; it never wraps to 0.
+- **`shows_date?`** (since 0.2.0) is true for a `:date` or `:date_time` cell, unless its number format shows a time and no date (`h:mm:ss`, `h:mm AM/PM`, `[$-F400]h:mm:ss`), and false for every other kind. It says what a spreadsheet shows, and changes neither `kind`, `value` nor `to_s`. Apple Numbers saves a time typed as `0:04:18` with the day it was typed (serial `46364.00298…` under `h:mm:ss`), and when it re-saves a time stored without a day it writes serial 1 (`1.00298…`); both are a `:date_time` whose `to_s` shows that day, and a caller that wants what the sheet shows keeps `value.seconds` when `shows_date?` is false. A `t="d"` value is held to its number format the same way; without one it shows its date.
 - **`SheetKit::WallTime`**: an immutable value with `date` (a `Date`) and `seconds` (a `Rational` from 0 to below 86,400); `to_s` is ISO 8601 without a zone (`2026-11-16T07:30:00`, with `.250` when there are milliseconds); `==`, `eql?`, `hash` and `<=>` compare the date, then the seconds.
 - **Formulas**:
   - `formula` is the text the cell stores in `<f>`, without a leading `=`, after the decoding above.

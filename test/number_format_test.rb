@@ -150,7 +150,44 @@ class NumberFormatTest < Minitest::Test
     assert_equal ["1:32", "7:30:00"], cells.map(&:to_s)
   end
 
+  # Numbers saves a time typed as 0:04:18 with the day it was typed, under a
+  # time-only format; re-saving a time stored without a day gives serial 1.
+  def test_shows_date
+    {
+      ["46364.002986111111", "h:mm:ss"] => [:date_time, false], ["1.002986111111111", "h:mm:ss"] => [:date_time, false],
+      ["46364.3125", "h:mm AM/PM"] => [:date_time, false], ["46364.3125", "[$-F400]h:mm:ss"] => [:date_time, false],
+      ["46364.3125", "yyyy-m-d h:mm"] => [:date_time, true], ["46364.3125", "yyyy-mm-dd"] => [:date_time, true],
+      ["46364", "yyyy-mm-dd"] => [:date, true], ["0.002986111111111111", "h:mm:ss"] => [:time, false],
+      ["1.09375", "[h]&quot;h&quot; m&quot;m&quot;"] => [:time, false], ["46364", "0.00"] => [:number, false]
+    }.each do |(value, code), (kind, shows)|
+      cell = typed_cell(value, code)
+      assert_equal [kind, shows], [cell.kind, cell.shows_date?], "#{value} #{code}"
+    end
+
+    cell = typed_cell("46364.002986111111", "h:mm:ss")
+    assert_equal "2026-12-08T00:04:18", cell.to_s
+    assert_equal 258, cell.value.seconds
+  end
+
+  def test_shows_date_of_iso_values_and_cells_without_a_format
+    data = %(<row r="1"><c r="A1" t="d"><v>2026-12-08T07:30:00</v></c><c r="B1" t="d" s="1"><v>2026-12-08T07:30:00</v></c>) +
+           %(<c r="C1" t="d"><v>2026-12-08</v></c><c r="D1" t="s"><v>0</v></c><c r="E1"/></row>)
+    styles = WorkbookBuilder.styles([0, 20])
+    cells = SheetKit::Reader.new(io(WorkbookBuilder.build({ "Log" => data }, styles: styles, shared: ["x"])))
+                            .each_row.first.cells
+    assert_equal [true, false, true, false, false], cells.map(&:shows_date?)
+
+    csv = SheetKit::Reader.new(io("2026-12-08,7:30\n")).each_row.first.cells
+    assert_equal [false, false], csv.map(&:shows_date?)
+  end
+
   private
+
+  def typed_cell(text, code)
+    styles = WorkbookBuilder.styles([0, 164], 164 => code)
+    data = %(<row r="1"><c r="A1" s="1"><v>#{text}</v></c></row>)
+    SheetKit::Reader.new(io(WorkbookBuilder.build({ "Log" => data }, styles: styles))).each_row.first.cells.first
+  end
 
   # [number_format, kind, value, to_s] of one cell holding text under a
   # custom format code with id (yyyy-mm-dd by default).

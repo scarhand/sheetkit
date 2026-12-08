@@ -2,7 +2,7 @@
 
 A read-only, streaming Ruby reader for CSV, TSV, `.xlsx` and `.xlsm` files.
 
-**Status: 0.1.0, the first release.** CSV, TSV, `.xlsx` and `.xlsm` are read: sheets, rows and cells with their types, formulas and saved results; dates, times and date-times from serials in both date systems, and canonical `to_s`. `.xls`, `.xlsb`, `.ods`, Numbers and password-protected workbooks are refused with a reason. The full API is in [`SPECIFICATION.md`](SPECIFICATION.md).
+**Status: 0.2.0.** CSV, TSV, `.xlsx` and `.xlsm` are read: sheets, rows and cells with their types, formulas and saved results; dates, times and date-times from serials in both date systems, and canonical `to_s`. `.xls`, `.xlsb`, `.ods`, Numbers and password-protected workbooks are refused with a reason. The full API is in [`SPECIFICATION.md`](SPECIFICATION.md).
 
 ```ruby
 require "sheetkit"
@@ -36,6 +36,8 @@ cell.value                           # => (92/1), seconds
 cell.raw_value                       # => "0.00106481481481481"
 cell.number_format                   # => "m:ss"
 ```
+
+A time typed into Apple Numbers is saved with the day it was typed, under a time-only format such as `h:mm:ss`, so it reads as a `:date_time` whose `to_s` shows that day. `cell.shows_date?` is false for such a cell: to show what the spreadsheet shows, keep only `cell.value.seconds`.
 
 ## Principles
 

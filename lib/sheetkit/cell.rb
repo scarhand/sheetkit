@@ -73,6 +73,17 @@ module SheetKit
       kind == :empty
     end
 
+    # Whether the cell shows its date: true for a :date or :date_time
+    # unless its number format shows a time and no date, as h:mm:ss does;
+    # false for every other kind. Numbers saves a time typed as 0:04:18
+    # with the day it was typed, so its date is a :date_time that a
+    # spreadsheet shows only as its time (SPECIFICATION.md, section 6.4).
+    def shows_date?
+      return false unless kind == :date || kind == :date_time
+
+      !(@format&.time? && !@format.date?)
+    end
+
     # Canonical text (SPECIFICATION.md, section 6.5): never
     # locale-dependent, and never less than the file stores.
     def to_s
