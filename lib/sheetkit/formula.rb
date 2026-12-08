@@ -19,7 +19,8 @@ module SheetKit
     # levels of nesting. Longer or deeper text is not evaluated.
     MAX_LENGTH = 8_192
     MAX_NESTING = 64
-    # Operators chained or nested more deeply than this are not evaluated,
+    # Operators chained or nested more deeply than this (counting the
+    # operators) are not evaluated,
     # so that reading a tree never recurses deeper.
     MAX_DEPTH = 1_000
     LAST_ROW = 1_048_576
@@ -78,7 +79,23 @@ module SheetKit
       last = move_corner(reference.last, rows, columns)
       return ErrorValue.new("#REF!") unless first && last
 
-      Reference.new(reference.sheet, first, last)
+      ordered(reference.sheet, first, last)
+    end
+
+    # A Reference with its corners in order, each row and column with its
+    # own $ mark, as Excel stores B2:A1 as A1:B2. Where the rows (or the
+    # columns) are equal, they follow the other axis, so a range in one
+    # column keeps its corners whole.
+    def ordered(sheet, first, last)
+      rows = first.row.to_i <=> last.row.to_i
+      columns = first.column.to_i <=> last.column.to_i
+      rows = columns if rows.zero?
+      columns = rows if columns.zero?
+      top, bottom = rows.positive? ? [last, first] : [first, last]
+      left, right = columns.positive? ? [last, first] : [first, last]
+      Reference.new(sheet,
+                    Corner.new(top.row, left.column, top.row_absolute, left.column_absolute),
+                    Corner.new(bottom.row, right.column, bottom.row_absolute, right.column_absolute))
     end
 
     def move_corner(corner, rows, columns)

@@ -295,12 +295,12 @@ cell.to_s                   # "175"
 
 **Formulas read.** The formula text of section 6.4 (without a leading `=`), in A1 style, with:
 
-- numbers (`57.5`, `1E3`), strings in double quotes (`""` is a quote), `TRUE`, `FALSE` and the error literals (`#DIV/0!`, `#N/A`, `#NAME?`, `#NULL!`, `#NUM!`, `#REF!`, `#VALUE!`);
+- numbers (`57.5`, `1E3`; a number beyond the largest double is not evaluated, and one smaller in magnitude than Excel's smallest, 2.2250738585072014E-308, is 0, as Excel makes it), strings in double quotes (`""` is a quote), `TRUE`, `FALSE` and the error literals (`#DIV/0!`, `#N/A`, `#NAME?`, `#NULL!`, `#NUM!`, `#REF!`, `#VALUE!`);
 - cell references, relative or absolute (`B2`, `$B$2`); ranges (`B2:D9`); whole columns (`B:B`, `B:D`) and whole rows (`2:2`); each optionally on another sheet of the same workbook (`Log!B2`, `'Week 1'!B:B`, quotes doubled inside a quoted name);
 - the operators, by Excel's precedence from high to low: the reference range `:`; negation and unary plus; percent `%`; `^`; `*` and `/`; `+` and `-`; the comparisons `=`, `<>`, `<`, `>`, `<=`, `>=`. Operators of the same level go left to right, so `-2^2` is 4 and `2^3^2` is 64, as in Excel;
 - parentheses, and calls of the allow-listed functions with their arguments separated by commas.
 
-Anything else is not evaluated, with a reason (below): other functions, names, the `&` operator, array constants (`{1,2}`), the union, intersection and spill operators, R1C1 references, and a reference to a sheet the workbook does not list as a worksheet. Neither is formula text longer than 8,192 characters or nested more than 64 levels deep in parentheses and function calls (Excel's own limits), nor one whose operators chain or nest more than 1,000 deep, so reading a formula never recurses deeper than that.
+Anything else is not evaluated, with a reason (below): other functions, names, the `&` operator, array constants (`{1,2}`), the union, intersection and spill operators, R1C1 references, and a reference to a sheet the workbook does not list as a worksheet. Neither is formula text longer than 8,192 characters or nested more than 64 levels deep in parentheses and function calls (Excel's own limits), nor one whose operators chain or nest more than 1,000 deep (1,000 are read), so reading a formula never recurses deeper than that.
 
 **The allow-list:** `SUM`, `AVERAGE`, `MIN`, `MAX`, `COUNT`, `ROUND` and `IF`. A new release may add functions; it never changes what a listed function gives.
 

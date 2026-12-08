@@ -36,29 +36,50 @@ module SheetKit
       ERROR = %r{#(?:DIV/0!|N/A|NAME\?|NULL!|NUM!|REF!|VALUE!)}i
       QUOTED_SHEET = /'((?:[^']|'')+)'/
       R1C1 = /\AR\d*C\d*\z/i
+      # The start of an R1C1 reference with brackets: R[1]C[1], RC[1], C[1].
+      R1C1_PREFIX = /\A(?:R\d*(?:C\d*)?|C\d*)\z/i
+      # A workbook before a sheet: [1]Log!A1, [Book.xlsx]Log!A1, [1]!Name.
+      EXTERNAL = /\[\d+\]|\[[^\[\]]*\][^\[\]()'"!,]*!/
+      EXTERNAL_FUNCTIONS = %w[RTD _XLFN.RTD].freeze
       OPERATORS = /<=|>=|<>|[-+*\/^=<>&]/
       LEVELS = [%w[= <> < > <= >=], %w[+ -], %w[* /], %w[^]].freeze
 
       def initialize(text, functions)
-        @text = text.to_s
-        @functions = functions.to_h { |name| [name.to_s.upcase, true] }
+        @text = text
+        @functions = Array(functions).each_with_object({}) do |name, names|
+          names[name.to_s.upcase] = true if name.is_a?(String) || name.is_a?(Symbol)
+        end
         @nesting = 0
       end
 
       def parse
-        return :unsupported if @text.length > MAX_LENGTH || !@text.valid_encoding?
+        text = utf8(@text)
+        return :unsupported if text.nil? || text.length > MAX_LENGTH
 
-        @scanner = StringScanner.new(@text)
+        @scanner = StringScanner.new(text)
         tree = expression
         skip_space
         stop(:unsupported) unless @scanner.eos?
-        stop(:unsupported) if deeper_than?(tree, MAX_DEPTH)
+        # MAX_DEPTH operators make MAX_DEPTH + 1 levels with the operands.
+        stop(:unsupported) if deeper_than?(tree, MAX_DEPTH + 1)
         tree
       rescue Stop => e
         e.reason
       end
 
       private
+
+      # text in UTF-8, or nil when it is not a String or has no valid
+      # UTF-8 form: the patterns are UTF-8, and other encodings would make
+      # them raise.
+      def utf8(text)
+        return nil unless text.is_a?(String)
+
+        text = text.encode(Encoding::UTF_8) unless text.encoding == Encoding::UTF_8
+        text.valid_encoding? ? text : nil
+      rescue EncodingError
+        nil
+      end
 
       # Whether tree has more than depth levels, counted without recursion,
       # so that what reads the tree later never recurses deeper.
@@ -154,7 +175,7 @@ module SheetKit
         when "\"" then text
         when "#" then error
         when "{", "@" then stop(:unsupported)
-        when "[" then stop(@scanner.check(/\[\d+\]/) ? :external : :name)
+        when "[" then stop(@scanner.check(EXTERNAL) ? :external : :name)
         when "'" then quoted_sheet
         when "$", /\d/, "." then row_range || column_or_cell(nil) || number
         else name_or_reference
@@ -190,11 +211,43 @@ module SheetKit
         ErrorValue.new(value.upcase)
       end
 
+      # A number literal as a Float. Its size is worked out from the text
+      # first, so that no conversion goes out of range (Ruby would warn and
+      # quote the text): above the largest double it is not evaluated, and
+      # below Excel's smallest number (Float::MIN, 2.2250738585072014E-308)
+      # it is 0, as Excel makes it.
       def number
         value = @scanner.scan(NUMBER) or stop(:unsupported)
-        float = value.to_f
-        stop(:unsupported) unless float.finite?
-        Number.new(float)
+        mantissa, exponent = value.downcase.split("e", 2)
+        whole, fraction = mantissa.split(".", 2)
+        digits = "#{whole}#{fraction}"
+        return Number.new(0.0) unless digits.match?(/[1-9]/)
+
+        power = exponent_of(exponent) or return Number.new(0.0)
+        stop(:unsupported) if power == :huge
+        # The power of ten of the first significant digit.
+        leading = whole.sub(/\A0+/, "")
+        magnitude = power + (leading.empty? ? -(fraction.to_s[/\A0*/].size + 1) : leading.size - 1)
+        stop(:unsupported) if magnitude > 308
+        return Number.new(0.0) if magnitude < -308
+
+        exact = Rational(Integer(digits, 10)) * (Rational(10)**(power - fraction.to_s.size))
+        stop(:unsupported) if exact > Float::MAX
+        return Number.new(0.0) if exact < Float::MIN
+
+        Number.new(exact.to_f)
+      end
+
+      # The exponent as an Integer, :huge for one far above any double, or
+      # nil for one far below (the number is then 0).
+      def exponent_of(text)
+        return 0 if text.nil?
+
+        negative = text.start_with?("-")
+        digits = text.delete("+-").sub(/\A0+/, "")
+        return (negative ? nil : :huge) if digits.size > 5
+
+        negative ? -Integer(digits.empty? ? "0" : digits, 10) : Integer(digits.empty? ? "0" : digits, 10)
       end
 
       def quoted_sheet
@@ -221,7 +274,7 @@ module SheetKit
         case next_char
         when "!" then return sheet_reference(name)
         when "|" then stop(:external)
-        when "[" then stop(:name)
+        when "[" then stop(name.match?(R1C1_PREFIX) ? :unsupported : :name)
         when "(" then return call(name)
         when "#" then stop(:unsupported)
         end
@@ -233,6 +286,7 @@ module SheetKit
 
       def call(name)
         name = name.upcase
+        stop(:external) if EXTERNAL_FUNCTIONS.include?(name)
         stop(:function) unless @functions.include?(name) && FUNCTIONS.include?(name)
 
         @scanner.pos += 1
@@ -267,7 +321,7 @@ module SheetKit
           return nil unless first && last
 
           @scanner.pos += match.bytesize
-          return range(sheet, first, last)
+          return Formula.ordered(sheet, first, last)
         end
         return nil unless (match = @scanner.check(COLUMN_RANGE))
 
@@ -276,7 +330,7 @@ module SheetKit
         return nil unless first && last
 
         @scanner.pos += match.bytesize
-        range(sheet, first, last)
+        Formula.ordered(sheet, first, last)
       end
 
       def row_range(sheet = nil)
@@ -287,7 +341,7 @@ module SheetKit
         return nil unless first && last
 
         @scanner.pos += match.bytesize
-        range(sheet, first, last)
+        Formula.ordered(sheet, first, last)
       end
 
       # A Corner, or nil when it is off Excel's sheet (then the letters and
@@ -299,15 +353,6 @@ module SheetKit
         return nil if row && !row.between?(1, LAST_ROW)
 
         Corner.new(row, column, row_dollar == "$", column_dollar == "$")
-      end
-
-      # Corners in order, as Excel stores B2:A1 as A1:B2.
-      def range(sheet, first, last)
-        top, bottom = first.row.to_i <= last.row.to_i ? [first, last] : [last, first]
-        left, right = first.column.to_i <= last.column.to_i ? [first, last] : [last, first]
-        Reference.new(sheet,
-                      Corner.new(top.row, left.column, top.row_absolute, left.column_absolute),
-                      Corner.new(bottom.row, right.column, bottom.row_absolute, right.column_absolute))
       end
     end
   end
