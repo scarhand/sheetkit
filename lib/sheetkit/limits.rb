@@ -32,6 +32,25 @@ module SheetKit
   # - max_seconds:              time spent reading, on a monotonic clock. Time
   #                             spent in the caller's block is not counted.
   #
+  # Formula evaluation (section 6.7) has limits of its own, which do not
+  # raise: formulas not evaluated when one is reached are :limit.
+  #
+  # - max_evaluation_cells:     cells held for references, over all passes
+  #                             (about 0.7 KB each).
+  # - max_evaluation_terms:     terms of the formulas held (references,
+  #                             numbers, strings, operators, calls; about
+  #                             0.3 KB each).
+  # - max_evaluation_depth:     levels of formulas below the formula being
+  #                             evaluated, and so rounds of passes.
+  # - max_evaluation_passes:    passes over sheets to find references, for
+  #                             one each_row.
+  # - max_evaluation_steps:     values read while evaluating, each cell of a
+  #                             range every time a formula reads it.
+  # - max_evaluated_formulas:   formulas evaluated, dependencies included.
+  #
+  # max_seconds is the one bound on the time of all passes together: set
+  # it when evaluating untrusted files.
+  #
   # nil switches a limit off.
   class Limits
     MB = 1024 * 1024
@@ -41,14 +60,18 @@ module SheetKit
 
     KEYS = %i[max_bytes max_part_bytes max_total_bytes max_compression_ratio max_entries max_depth
               max_elements max_shared_strings max_shared_strings_bytes
-              max_rows max_columns max_cells max_cell_bytes max_seconds].freeze
+              max_rows max_columns max_cells max_cell_bytes max_seconds
+              max_evaluation_cells max_evaluation_terms max_evaluation_depth max_evaluation_passes
+              max_evaluation_steps max_evaluated_formulas].freeze
 
     attr_reader(*KEYS)
 
     def initialize(max_bytes: 100 * MB, max_part_bytes: 512 * MB, max_total_bytes: 1024 * MB,
                    max_compression_ratio: 1_000, max_entries: 10_000, max_depth: 64, max_elements: 100_000_000,
                    max_shared_strings: 10_000_000, max_shared_strings_bytes: 256 * MB, max_rows: 1_048_576,
-                   max_columns: 16_384, max_cells: 20_000_000, max_cell_bytes: 128 * 1024, max_seconds: nil)
+                   max_columns: 16_384, max_cells: 20_000_000, max_cell_bytes: 128 * 1024, max_seconds: nil,
+                   max_evaluation_cells: 1_000_000, max_evaluation_terms: 1_000_000, max_evaluation_depth: 64,
+                   max_evaluation_passes: 200, max_evaluation_steps: 10_000_000, max_evaluated_formulas: 100_000)
       @max_bytes = positive(:max_bytes, max_bytes)
       @max_part_bytes = positive(:max_part_bytes, max_part_bytes)
       @max_total_bytes = positive(:max_total_bytes, max_total_bytes)
@@ -63,6 +86,12 @@ module SheetKit
       @max_cells = positive(:max_cells, max_cells)
       @max_cell_bytes = positive(:max_cell_bytes, max_cell_bytes)
       @max_seconds = positive(:max_seconds, max_seconds)
+      @max_evaluation_cells = positive(:max_evaluation_cells, max_evaluation_cells)
+      @max_evaluation_terms = positive(:max_evaluation_terms, max_evaluation_terms)
+      @max_evaluation_depth = positive(:max_evaluation_depth, max_evaluation_depth)
+      @max_evaluation_passes = positive(:max_evaluation_passes, max_evaluation_passes)
+      @max_evaluation_steps = positive(:max_evaluation_steps, max_evaluation_steps)
+      @max_evaluated_formulas = positive(:max_evaluated_formulas, max_evaluated_formulas)
       freeze
     end
 

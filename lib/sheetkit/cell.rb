@@ -9,17 +9,26 @@ module SheetKit
   #
   # formula_type is :normal, :shared, :array or :data_table for a cell that
   # belongs to a formula; formula is the text the cell itself stores.
+  #
+  # With formula evaluation (section 6.7), computed? is true for a formula
+  # SheetKit evaluated, and not_evaluated_reason says why one was not.
   class Cell
     KINDS = %i[string number boolean date time date_time error empty].freeze
     FORMULA_TYPES = %i[normal shared array data_table].freeze
+    REASONS = %i[function external name unsupported circular dependency limit].freeze
 
     attr_reader :row, :column, :kind, :value, :raw_value, :formula, :formula_type,
-                :shared_formula_index, :shared_formula, :shared_formula_master, :array_formula_range
+                :shared_formula_index, :shared_formula, :shared_formula_master, :array_formula_range,
+                :not_evaluated_reason
 
     def initialize(row:, column:, kind:, value: nil, raw_value: nil, number_format: nil, formula: nil,
                    formula_type: formula.nil? ? nil : :normal, shared_formula_index: nil, shared_formula: nil,
-                   shared_formula_master: nil, array_formula_range: nil, cached: !raw_value.nil?, elapsed: false)
+                   shared_formula_master: nil, array_formula_range: nil, cached: !raw_value.nil?, elapsed: false,
+                   computed: false, not_evaluated_reason: nil)
       raise ArgumentError, "unknown kind #{kind.inspect}" unless KINDS.include?(kind)
+      unless not_evaluated_reason.nil? || REASONS.include?(not_evaluated_reason)
+        raise ArgumentError, "unknown reason #{not_evaluated_reason.inspect}"
+      end
       raise ArgumentError, "unknown formula type #{formula_type.inspect}" unless formula_type.nil? || FORMULA_TYPES.include?(formula_type)
 
       @row = row
@@ -37,6 +46,8 @@ module SheetKit
       @array_formula_range = array_formula_range
       @cached = cached
       @elapsed = elapsed
+      @computed = computed
+      @not_evaluated_reason = not_evaluated_reason
       freeze
     end
 
@@ -59,6 +70,12 @@ module SheetKit
 
     def cached?
       @cached
+    end
+
+    # Whether SheetKit computed the value of a formula without a saved
+    # result (section 6.7). A computed cell is never cached?.
+    def computed?
+      @computed
     end
 
     def missing_result?
@@ -104,10 +121,12 @@ module SheetKit
 
     private
 
+    # A computed number has no stored text: its shortest decimal is used.
     def number_text
-      return "#{Decimal.plain(raw_value, shift: 2)}%" if @format&.percent?
+      text = raw_value || value.to_s
+      return "#{Decimal.plain(text, shift: 2)}%" if @format&.percent?
 
-      Decimal.plain(raw_value)
+      Decimal.plain(text)
     end
   end
 end

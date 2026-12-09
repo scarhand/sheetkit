@@ -4,7 +4,9 @@
 # workout log of BENCH_ROWS rows (100,000 by default) with a shared string,
 # a date, a whole number, a decimal, a split time under m:ss and a formula
 # with its result. The same rows as CSV are timed too, and a bare Nokogiri
-# SAX pass over the sheet part shows what XML parsing alone costs.
+# SAX pass over the sheet part shows what XML parsing alone costs. The
+# sheet is read once more with evaluate: true after its formulas' results
+# are taken out, so each is computed (SPECIFICATION.md, section 6.7).
 #
 #   bundle exec rake bench
 #   BENCH_ROWS=20000 bundle exec rake bench
@@ -57,6 +59,8 @@ styles = WorkbookBuilder.styles([0, 14, 164], 164 => "m:ss")
 xlsx = WorkbookBuilder.build({ "Log" => data }, shared: EXERCISES, styles: styles).b
 sheet_xml = %(<worksheet xmlns="#{WorkbookBuilder::MAIN}"><sheetData>#{data}</sheetData></worksheet>)
 csv = csv_text.b
+# The same sheet with no saved results: every formula is evaluated.
+unsaved = WorkbookBuilder.build({ "Log" => data.gsub(%r{(</f>)<v>[^<]*</v>}, '\\1') }, shared: EXERCISES, styles: styles).b
 
 puts "Ruby #{RUBY_VERSION}, #{ROWS} rows of 6 cells; xlsx #{xlsx.bytesize / 1024} KB, CSV #{csv.bytesize / 1024} KB"
 
@@ -80,5 +84,11 @@ end
 measure("csv each_row + to_s") do
   last = nil
   SheetKit::Reader.new(StringIO.new(csv)).each_row { |row| last = row.cells.map(&:to_s) }
+  last.inspect
+end
+
+measure("xlsx evaluate: true + to_s") do
+  last = nil
+  SheetKit::Reader.new(StringIO.new(unsaved), evaluate: true).each_row { |row| last = row.cells.map(&:to_s) }
   last.inspect
 end
