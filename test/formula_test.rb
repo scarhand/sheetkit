@@ -209,6 +209,24 @@ class FormulaTest < Minitest::Test
     end
   end
 
+
+  # Review of PR #11, finding 1: number text gives the nearest double.
+  def test_decimal_is_the_nearest_double
+    assert_equal 409.33583057693244, F.decimal("409.33583057693244")
+    assert_equal 1.94e-199, F.decimal("194e-201")
+    assert_equal 6.9e-144, F.decimal("690e-146")
+    assert_equal 0.0, F.decimal("2.2250738585072011e-308"), "below Float::MIN, exactly"
+    assert_equal Float::MIN, F.decimal("2.2250738585072014e-308")
+    assert_equal 409.33583057693244, F.parse("409.33583057693244").value
+    random = Random.new(20_261_209)
+    10_000.times do
+      number = [random.rand * (10**random.rand(-300..300)), random.bytes(8).unpack1("D")].sample(random: random).abs
+      next unless number.finite? && number >= Float::MIN
+
+      assert_equal number, F.decimal(number.to_s.sub("e+", "e")), number.to_s
+    end
+  end
+
   private
 
   # Every range in tree has its first corner above and left of its last.
