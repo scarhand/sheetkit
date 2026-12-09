@@ -263,13 +263,25 @@ class EvaluationTest < Minitest::Test
     assert_equal :max_cells, error.limit, "the pass over Week holds two cells"
   end
 
-  # Many formulas reading the same wide ranges are bounded by the step
-  # limit, and the passes hold only the cells referenced.
+  # Many formulas reading the same wide range read it once: each row's
+  # share of the total, as in a training log.
   def test_wide_ranges_read_by_many_formulas
-    rows = (1..2_000).map { |number| row(number, cell("A#{number}", value: number) + cell("B#{number}", "SUM(A:A)")) }
+    rows = (1..5_000).map { |number| row(number, cell("A#{number}", value: number) + cell("B#{number}", "A#{number}/SUM(A:A)")) }
+    started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    found = shown(reader({ "Log" => rows.join }, limits: { max_evaluation_steps: 20_000 }))
+
+    assert_operator Process.clock_gettime(Process::CLOCK_MONOTONIC) - started, :<, 5
+    assert_equal [], found.values.grep(/\(/), "every formula computed"
+    assert_equal (5_000.0 / 12_502_500).to_s, found["B5000"]
+  end
+
+  # Different ranges are each read whole, so they stay bounded by the step
+  # limit.
+  def test_many_different_ranges_are_bounded
+    rows = (1..2_000).map { |number| row(number, cell("A#{number}", value: number) + cell("B#{number}", "SUM(A1:A#{number})")) }
     found = shown(reader({ "Log" => rows.join }, limits: { max_evaluation_steps: 100_000 }))
 
-    assert_equal "2001000", found["B1"]
+    assert_equal "3", found["B2"]
     assert_includes found.values, "(limit)"
   end
 

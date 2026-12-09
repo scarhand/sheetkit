@@ -286,17 +286,32 @@ class EvaluatorTest < Minitest::Test
     assert_equal 1.0, result(evaluator, "Log", "A1"), "results already found stay"
   end
 
-  # A wide range read by many formulas is bounded by the step limit, and
-  # ranges are read by the cells stored, not their size.
+  # Ranges are read by the cells stored, not their size, and a range read
+  # whole is kept: reading it again is one step.
   def test_wide_ranges
     cells = { "A1" => 1, "A1048576" => 2, "XFD1" => 3 }
     many = (2..1_001).to_h { |row| ["B#{row}", "=SUM(A:A)+SUM(1:1)"] }
     evaluator = E.new(store("Log" => cells.merge(many)), max_steps: 3_000)
 
-    assert_equal 7.0, result(evaluator, "Log", "B2")
-    results = (2..1_001).map { result(evaluator, "Log", "B#{_1}") }
-    assert_includes results, :limit
-    assert_equal 7.0, results.first
+    assert_equal [7.0], (2..1_001).map { result(evaluator, "Log", "B#{_1}") }.uniq
+    assert_operator evaluator.steps, :<, 3_000
+  end
+
+  # Kept ranges give what reading them again would: the first error by
+  # place, a reason that stops the formula, and SUM adding left to right.
+  def test_kept_ranges
+    cells = { "A1" => 0.1, "A2" => "=1/0", "A3" => "=#N/A", "A4" => 0.2, "C1" => 1e16, "C2" => 1, "C3" => 1,
+              "D1" => 1, "D2" => "=Nope!A1", "D3" => "=1/0" }
+    formulas = { "SUM(A1:A4)" => "#DIV/0!", "COUNT(A1:A4)" => 2.0, "MIN(A1,A4:A4)" => 0.1,
+                 "SUM(C1:C3)" => 1e16, "SUM(C2:C3,C1)" => 1e16 + 2, "SUM(C1,C2:C3)" => 1e16,
+                 "SUM(D1:D3)" => :dependency, "COUNT(D1:D3)" => :dependency, "SUM(D3:D3,D1:D3)" => "#DIV/0!" }
+    twice = formulas.keys * 2
+    formula_cells = twice.each_with_index.to_h { |formula, index| ["F#{index + 1}", "=#{formula}"] }
+    evaluator = E.new(store("Log" => cells.merge(formula_cells)))
+
+    twice.each_with_index do |formula, index|
+      assert_equal formulas[formula], result(evaluator, "Log", "F#{index + 1}"), formula
+    end
   end
 
   REASONS = %i[function external name unsupported circular dependency limit].freeze
