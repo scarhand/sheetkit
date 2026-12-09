@@ -178,7 +178,7 @@ module SheetKit
           raise Stop, :dependency if result.reason
 
           result.value
-        when Store::ISO then unsupported
+        when Store::UNSUPPORTED then unsupported
         else value
         end
       end

@@ -7,14 +7,15 @@ module SheetKit
     # Rows are kept sparse and sorted, so a range is read by the cells it
     # holds, never by its size. Internal API.
     #
-    # A value is a Float, a String, true or false, an ErrorValue, ISO (a
-    # t="d" value, which is not evaluated), or a Pending formula.
+    # A value is a Float, a String, true or false, an ErrorValue,
+    # UNSUPPORTED, or a Pending formula.
     class Store
       # A formula without a saved result: its tree, or the reason it will
       # not be evaluated.
       Pending = Struct.new(:formula)
-      # A t="d" value: SheetKit does not convert it to a serial.
-      ISO = Object.new.freeze
+      # A value the evaluator does not read: a t="d" date or time, which is
+      # not converted to a serial, or a number beyond a double.
+      UNSUPPORTED = Object.new.freeze
 
       def initialize(sheets)
         @sheets = sheets.to_h { |name| [key(name), {}] }

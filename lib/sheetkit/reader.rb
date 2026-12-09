@@ -18,6 +18,11 @@ module SheetKit
   # limits: a SheetKit::Limits, or a Hash of its keywords. Limits::DEFAULT
   # unless given; Limits.none switches them off.
   #
+  # evaluate: true, or { functions: [...] } to narrow the allow-list, makes
+  # each_row of a workbook evaluate formulas without a saved result
+  # (section 6.7). It reads the sheet, and the sheets it refers to, in
+  # passes of their own before the first row is yielded.
+  #
   # Each of format, sheets and each_row reads the source in a pass of its
   # own. A workbook's sheet list is read once and kept; its shared strings
   # and styles are read by each pass over a sheet.
@@ -28,7 +33,8 @@ module SheetKit
 
     attr_reader :limits
 
-    def initialize(source, format: nil, close_io: false, source_label: nil, limits: Limits::DEFAULT, csv: {})
+    def initialize(source, format: nil, close_io: false, source_label: nil, limits: Limits::DEFAULT, csv: {},
+                   evaluate: false)
       raise ArgumentError, "format must be one of #{FORMATS.join(', ')} or nil" unless format.nil? || FORMATS.include?(format)
 
       unknown = csv.keys - CSV_OPTIONS
@@ -38,6 +44,7 @@ module SheetKit
       @requested_format = format
       @limits = Limits.coerce(limits)
       @csv = csv.dup.freeze
+      @functions = functions_of(evaluate)
     end
 
     def source_label
@@ -91,8 +98,41 @@ module SheetKit
 
     def each_workbook_row(sheet, clock, &block)
       emit = ->(row) { clock.outside { block.call(row) } }
-      with_worksheet(sheet.index, clock) { |worksheet| worksheet.each_row(&emit) }
+      computed = @functions && evaluation(sheet.index, clock)
+      with_worksheet(sheet.index, clock, computed: computed) { |worksheet| worksheet.each_row(&emit) }
       nil
+    end
+
+    # The results of the sheet's formulas without a saved result, found in
+    # passes of their own, or nil when it has none.
+    def evaluation(index, clock)
+      names = workbook.sheets.map { |entry| entry.target && entry.name }
+      pass = lambda do |sheet, &block|
+        with_worksheet(sheet, clock) { |worksheet| worksheet.each_row(&block) }
+      end
+      Workbook::Evaluation.new(names, functions: @functions, limits: @limits, &pass).run(index)
+    end
+
+    # The functions to evaluate, upper case, or nil when evaluate: is off.
+    def functions_of(evaluate)
+      case evaluate
+      when false then nil
+      when true then Formula::FUNCTIONS.keys.freeze
+      when Hash
+        unless evaluate.keys == [:functions] && evaluate[:functions].is_a?(Array)
+          raise ArgumentError, "evaluate: takes functions: and a list of names"
+        end
+
+        evaluate[:functions].map do |name|
+          raise ArgumentError, "evaluate: functions are names, not #{name.inspect}" unless name.is_a?(String) || name.is_a?(Symbol)
+
+          upper = name.to_s.upcase
+          raise ArgumentError, "#{name} is not on the allow-list (#{Formula::FUNCTIONS.keys.join(', ')})" unless Formula::FUNCTIONS.key?(upper)
+
+          upper
+        end.uniq.freeze
+      else raise ArgumentError, "evaluate: must be false, true or { functions: [...] }"
+      end
     end
 
     def sheet_metadata(index)
@@ -109,7 +149,7 @@ module SheetKit
 
     # One pass over a worksheet: its shared strings and styles first, read
     # whole, since parts are read one at a time, then the worksheet itself.
-    def with_worksheet(index, clock, styles: true)
+    def with_worksheet(index, clock, styles: true, computed: nil)
       info = workbook
       entry = info.sheets.fetch(index)
       with_package(clock) do |package|
@@ -121,7 +161,7 @@ module SheetKit
         strings = styles && info.shared_strings_part && Workbook::SharedStrings.read(package, info.shared_strings_part, **context)
         formats = styles && info.styles_part && Workbook::Styles.read(package, info.styles_part, **context)
         yield Workbook::Worksheet.new(package, entry.target, strings: strings || nil, styles: formats || nil,
-                                                          date1904: info.date1904, **context)
+                                                          date1904: info.date1904, computed: computed, **context)
       end
     end
 

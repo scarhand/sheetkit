@@ -57,7 +57,7 @@ class EvaluatorTest < Minitest::Test
     assert_equal :unsupported, eval("Nope!A1")
     assert_equal :unsupported, eval("A1:A3+1", "A1" => 1)
     assert_equal :unsupported, eval("A1:A3")
-    assert_equal :unsupported, eval("A1", "A1" => F::Store::ISO)
+    assert_equal :unsupported, eval("A1", "A1" => F::Store::UNSUPPORTED)
     assert_equal "#REF!", eval("#REF!+1")
   end
 
@@ -298,7 +298,7 @@ class EvaluatorTest < Minitest::Test
   def test_random_formulas
     pieces = %w[A1 A2 B1 B2 A:A 1:2 A1:B2 Week!A1 Nope!A1 SUM( AVERAGE( MIN( MAX( COUNT( ROUND( IF( NOW( ( ) , + - * / ^ %
                 = <> < <= > >= 0 1 2.5 -1 1E308 1E-308 "x" "1.5" "" TRUE FALSE #N/A #DIV/0!]
-    values = [nil, 0.0, 1.0, -2.5, 1e308, "x", "1.5", "", true, false, F::ErrorValue.new("#N/A"), F::Store::ISO]
+    values = [nil, 0.0, 1.0, -2.5, 1e308, "x", "1.5", "", true, false, F::ErrorValue.new("#N/A"), F::Store::UNSUPPORTED]
     random = Random.new(20_261_209)
     500.times do |run|
       store = F::Store.new(%w[Log Week])

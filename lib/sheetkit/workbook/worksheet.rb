@@ -14,8 +14,11 @@ module SheetKit
     class Worksheet
       Metadata = Struct.new(:merged_ranges, :hidden_columns, keyword_init: true)
 
-      def initialize(package, part, strings:, styles:, limits:, clock:, source_label:, date1904: false)
+      # computed: for formula evaluation (section 6.7), a callable (row,
+      # column) giving the Result of a formula without a saved result.
+      def initialize(package, part, strings:, styles:, limits:, clock:, source_label:, date1904: false, computed: nil)
         @date1904 = date1904
+        @computed = computed
         @package = package
         @part = part
         @strings = strings
@@ -33,7 +36,8 @@ module SheetKit
         rescue Exception => e # rubocop:disable Lint/RescueException
           raise XML::Parser::Passthrough, e
         end
-        parse(RowsHandler.new(strings: @strings, styles: @styles, date1904: @date1904, **context, emit: emit))
+        parse(RowsHandler.new(strings: @strings, styles: @styles, date1904: @date1904, computed: @computed,
+                            **context, emit: emit))
       end
 
       def metadata
@@ -196,8 +200,9 @@ module SheetKit
           end
         end
 
-        def initialize(strings:, styles:, emit:, date1904: false, **context)
+        def initialize(strings:, styles:, emit:, date1904: false, computed: nil, **context)
           super(**context)
+          @computed = computed
           @date1904 = date1904
           @strings = strings
           @styles = styles
@@ -355,7 +360,34 @@ module SheetKit
           attributes[:column] = cell[:column]
           attributes[:number_format] = format
           attributes.merge!(formula(cell, row)) if cell[:formula] || !@coverings.empty?
+          attributes.merge!(computed(row, format)) if @computed && attributes[:formula_type] && attributes[:kind] == :empty
           Cell.new(**attributes)
+        end
+
+        # A computed result typed as a stored value would be, or the reason
+        # the formula was not evaluated.
+        def computed(row, format)
+          result = @computed.call(row, @cell[:column]) or return {}
+          return { not_evaluated_reason: result.reason } if result.reason
+
+          value = result.value
+          case value
+          when Float then computed_number(value, format)
+          when String then { kind: :string, value: value, computed: true }
+          when true, false then { kind: :boolean, value: value, computed: true }
+          else { kind: :error, value: value.value, computed: true }
+          end
+        end
+
+        # From the exact value of the shortest decimal that gives back the
+        # double.
+        def computed_number(value, format)
+          if format && (format.date? || format.time?) &&
+             (typed = Serial.type(Decimal.rational(value.to_s), format, date1904: @date1904))
+            return { kind: typed[0], value: typed[1], computed: true, elapsed: typed[0] == :time && format.elapsed? }
+          end
+
+          { kind: :number, value: value, computed: true }
         end
 
         def number_format(style, row)

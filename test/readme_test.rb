@@ -40,6 +40,24 @@ class ReadmeTest < Minitest::Test
     end
   end
 
+  def test_the_evaluation_example
+    data = %(<row r="1"><c r="A1"><v>46342</v></c><c r="B1"><v>0</v></c><c r="C1"><v>5</v></c>) +
+           %(<c r="D1"><v>100</v></c><c r="E1"><f>C1*D1</f></c></row>)
+
+    in_files("log.xlsx" => WorkbookBuilder.build({ "Log" => data })) do
+      reader = SheetKit::Reader.new("log.xlsx", evaluate: true)
+      assert README.include?('reader = SheetKit::Reader.new("log.xlsx", evaluate: true)   # or evaluate: { functions: %w[SUM] }')
+      cell = reader.each_row("Log").first.cells.last
+      assert README.include?("cell = reader.each_row(\"Log\").first.cells.last              # =C1*D1, saved without a result\n")
+      assert_equal "C1*D1", cell.formula
+      refute cell.cached?
+      documented "cell.computed?                       # => true", cell.computed?
+      documented "cell.value                           # => 500.0", cell.value
+      documented "cell.raw_value                       # => nil, nothing was stored", cell.raw_value
+      documented 'cell.to_s                            # => "500"', cell.to_s
+    end
+  end
+
   private
 
   def in_files(files, &block)
