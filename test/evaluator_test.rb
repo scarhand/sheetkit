@@ -1,0 +1,348 @@
+# frozen_string_literal: true
+
+require_relative "test_helper"
+
+# The evaluator of the opt-in formula evaluation (SPECIFICATION.md, 6.7),
+# over cells given in a Store.
+class EvaluatorTest < Minitest::Test
+  F = SheetKit::Formula
+  E = F::Evaluator
+
+  # Builds a store from { "Log" => { "A1" => value or "=formula" } }.
+  def store(sheets)
+    store = F::Store.new(sheets.keys)
+    sheets.each do |sheet, cells|
+      cells.each do |reference, value|
+        row, column = SheetKit::Reference.parse(reference)
+        if value.is_a?(String) && value.start_with?("=")
+          store.add_formula(sheet, row, column, F.parse(value[1..]))
+        else
+          store.add(sheet, row, column, value.is_a?(Integer) ? value.to_f : value)
+        end
+      end
+    end
+    store
+  end
+
+  # The value or reason of formula in Log!XFD1048576, over cells of Log.
+  # options holds sheets: (more sheets) and limits: (for the Evaluator),
+  # not as keywords, so that cells can be given without braces.
+  def eval(formula, cells = {}, options = {})
+    sheets = options.fetch(:sheets, {})
+    evaluator = E.new(store({ "Log" => cells.merge("XFD1048576" => "=#{formula}") }.merge(sheets)),
+                      **options.fetch(:limits, {}))
+    result(evaluator, "Log", "XFD1048576")
+  end
+
+  def result(evaluator, sheet, reference)
+    row, column = SheetKit::Reference.parse(reference)
+    result = evaluator.result(sheet, row, column)
+    result.reason || shown(result.value)
+  end
+
+  def shown(value)
+    value.is_a?(F::ErrorValue) ? value.value : value
+  end
+
+  def test_literals_and_references
+    assert_equal 57.5, eval("57.5")
+    assert_equal "kg", eval(%("kg"))
+    assert_equal true, eval("TRUE")
+    assert_equal "#N/A", eval("#N/A")
+    assert_equal 5.0, eval("A1", "A1" => 5)
+    assert_equal "x", eval("A1", "A1" => "x")
+    assert_equal 0.0, eval("A1"), "an empty cell gives 0"
+    assert_equal 7.0, eval("Week!B2", {}, sheets: { "Week" => { "B2" => 7 } })
+    assert_equal 7.0, eval("'week'!B2", {}, sheets: { "Week" => { "B2" => 7 } }), "sheet names ignore case"
+    assert_equal :unsupported, eval("Nope!A1")
+    assert_equal :unsupported, eval("A1:A3+1", "A1" => 1)
+    assert_equal :unsupported, eval("A1:A3")
+    assert_equal :unsupported, eval("A1", "A1" => F::Store::ISO)
+    assert_equal "#REF!", eval("#REF!+1")
+  end
+
+  def test_arithmetic
+    assert_equal 4.0, eval("-2^2")
+    assert_equal(-4.0, eval("0-2^2"))
+    assert_equal 64.0, eval("2^3^2")
+    assert_equal 0.5, eval("50%")
+    assert_equal 7.0, eval("1+2*3")
+    assert_equal 0.30000000000000004, eval("0.1+0.2")
+    assert_equal 0.0, eval("-0")
+    assert_equal 0.0, eval("0*-1")
+    assert_equal 3.0, eval("A1+1", "A1" => 2)
+    assert_equal 1.0, eval("A1+1"), "empty is 0"
+    assert_equal 2.0, eval("TRUE+1")
+    assert_equal 13.5, eval(%(" 12.5 "+1))
+    assert_equal(-11.5, eval(%("-12.5"+1)))
+    assert_equal 1001.0, eval(%("1E3"+1))
+    assert_equal "a", eval(%(+"a"))
+    assert_equal "x", eval("+A1", "A1" => "x")
+  end
+
+  def test_arithmetic_errors
+    assert_equal "#DIV/0!", eval("1/0")
+    assert_equal "#DIV/0!", eval("1/A1")
+    assert_equal "#DIV/0!", eval("0^-1")
+    assert_equal "#NUM!", eval("0^0")
+    assert_equal "#NUM!", eval("(-8)^(1/3)")
+    assert_equal(-2.0, eval("(-8)^(1)*2/8*8/8"))
+    assert_equal "#NUM!", eval("1E308*10")
+    assert_equal "#NUM!", eval("10^400")
+    assert_equal "#N/A", eval("#N/A+#DIV/0!")
+    assert_equal "#DIV/0!", eval("1/0+#N/A"), "the first error, left to right"
+    assert_equal "#VALUE!", eval("A1*2", "A1" => F::ErrorValue.new("#VALUE!"))
+  end
+
+  # Text Excel would read by the language is not evaluated.
+  def test_locale_text
+    %w[1,5 50% 8-12-2026 €12 1:30 abc TRUE].push("").each do |text|
+      assert_equal :unsupported, eval("A1+1", "A1" => text), text
+    end
+    assert_equal :unsupported, eval(%("1e999"+0))
+  end
+
+  def test_comparisons
+    assert_equal true, eval("1<2")
+    assert_equal true, eval(%(2<"a")), "numbers before text"
+    assert_equal true, eval(%("z"<TRUE)), "text before booleans"
+    assert_equal true, eval("FALSE<TRUE")
+    assert_equal true, eval(%("Kg"="kG"))
+    assert_equal true, eval(%("ÉTÉ"="été"))
+    assert_equal true, eval(%("abc"<"ABD"))
+    assert_equal true, eval(%("Run 10"<>"run 2"))
+    assert_equal true, eval(%(A1=0))
+    assert_equal true, eval(%(A1=""))
+    assert_equal true, eval(%(A1=FALSE))
+    assert_equal true, eval(%(A1=B1))
+    assert_equal false, eval(%(A1<0))
+    assert_equal "#N/A", eval("#N/A=1")
+    assert_equal "#N/A", eval("1=#N/A")
+    assert_equal false, eval("0.1+0.2=0.4")
+  end
+
+  def test_comparisons_not_evaluated
+    assert_equal :unsupported, eval("0.1+0.2=0.3"), "equal to 15 digits but not exactly"
+    assert_equal :unsupported, eval(%("a-b"<"ab"))
+    assert_equal :unsupported, eval(%("é"<"f"))
+    assert_equal :unsupported, eval(%("it's">"its"))
+  end
+
+  def test_aggregates
+    cells = { "A1" => 1, "A2" => 2, "A3" => "x", "A4" => true, "B1" => 10, "C5" => 4 }
+
+    assert_equal 13.0, eval("SUM(A1:B2)", cells)
+    assert_equal 17.0, eval("SUM(A:C)", cells)
+    assert_equal 13.0, eval("SUM(1:1,A2)", cells)
+    assert_equal 3.0, eval("SUM(A1:A4)", cells), "text and booleans in ranges are skipped"
+    assert_equal 4.0, eval("SUM(A1:A4,TRUE)", cells), "a boolean given directly counts"
+    assert_equal 6.5, eval(%(SUM(A1:A2,"3.5")), cells)
+    assert_equal :unsupported, eval(%(SUM(A1:A2,"3,5")), cells)
+    assert_equal :unsupported, eval("SUM(A1,)", cells)
+    assert_equal 1.5, eval("AVERAGE(A1:A4)", cells)
+    assert_equal "#DIV/0!", eval("AVERAGE(D1:D9)", cells)
+    assert_equal 1.0, eval("MIN(A:A)", cells)
+    assert_equal 10.0, eval("MAX(A1:B9)", cells)
+    assert_equal 0.0, eval("MAX(D1:D9)", cells)
+    assert_equal 0.0, eval("MIN(D:D)", cells)
+    assert_equal 2.0, eval("COUNT(A1:A4)", cells)
+    assert_equal 4.0, eval(%(COUNT(A1:A4,TRUE,"7")), cells)
+    assert_equal 0.30000000000000004, eval("SUM(0.1,0.2)"), "one addition at a time"
+    assert_equal "#NUM!", eval("SUM(1E308,1E308,-1E308)"), "added one at a time, the total overflows"
+  end
+
+  def test_errors_in_aggregates
+    cells = { "A1" => 1, "A2" => F::ErrorValue.new("#N/A"), "B1" => F::ErrorValue.new("#DIV/0!") }
+
+    assert_equal "#DIV/0!", eval("SUM(A1:B2)", cells), "row by row: B1 comes before A2"
+    assert_equal "#N/A", eval("SUM(A:A,B1)", cells)
+    assert_equal 1.0, eval("COUNT(A1:B2,#N/A)", cells)
+    assert_equal "#N/A", eval("MAX(1,#N/A)")
+  end
+
+  def test_round
+    assert_equal 2.68, eval("ROUND(2.675,2)")
+    assert_equal(-2.68, eval("ROUND(-2.675,2)"))
+    assert_equal 3.0, eval("ROUND(2.5,0)")
+    assert_equal 1200.0, eval("ROUND(1234,-2)")
+    assert_equal 1.2, eval("ROUND(1.23,1.9)"), "digits truncate"
+    assert_equal 1.0, eval("ROUND(1.23,-0.5)")
+    assert_equal 1.23, eval("ROUND(1.23,500)")
+    assert_equal 0.0, eval("ROUND(1.23,-500)")
+    assert_equal 1.0, eval("ROUND(TRUE,0)")
+    assert_equal "#N/A", eval("ROUND(#N/A,0)")
+    assert_equal :unsupported, eval("ROUND(1.5,)")
+    assert_equal :unsupported, eval("ROUND(A1:A2,0)")
+  end
+
+  def test_if
+    assert_equal "yes", eval(%(IF(1,"yes","no")))
+    assert_equal "no", eval(%(IF(0,"yes","no")))
+    assert_equal "no", eval(%(IF(A1,"yes","no"))), "empty is false"
+    assert_equal "no", eval(%(IF(,"yes","no"))), "an empty condition is false"
+    assert_equal false, eval(%(IF(0,"yes")))
+    assert_equal 0.0, eval(%(IF(0,"yes",)))
+    assert_equal 0.0, eval("IF(1,,2)")
+    assert_equal "#N/A", eval("IF(#N/A,1,2)")
+    assert_equal :unsupported, eval(%(IF("TRUE",1,2)))
+    assert_equal :unsupported, eval("IF(A1:A2,1,2)")
+    assert_equal 0.0, eval("IF(1,B1)"), "an empty cell as the result gives 0"
+    assert_equal 1.0, eval("IF(1,1,1/0)"), "the branch not taken is not evaluated"
+  end
+
+  def test_reasons_from_the_parser
+    assert_equal :function, eval("NOW()")
+    assert_equal :external, eval("[1]Log!A1")
+    assert_equal :name, eval("Distance")
+  end
+
+  def test_dependencies
+    store = store("Log" => { "A1" => 2, "A2" => "=A1*2", "A3" => "=A2+A1", "B1" => "=SUM(A1:A3)",
+                             "C1" => "=NOW()", "C2" => "=C1+1", "C3" => "=SUM(C1:C2)" })
+    evaluator = E.new(store)
+
+    assert_equal 12.0, result(evaluator, "Log", "B1")
+    assert_equal 4.0, result(evaluator, "Log", "A2")
+    assert_equal 6.0, result(evaluator, "Log", "A3")
+    assert_equal :function, result(evaluator, "Log", "C1")
+    assert_equal :dependency, result(evaluator, "Log", "C2")
+    assert_equal :dependency, result(evaluator, "Log", "C3")
+    assert_nil evaluator.result("Log", 1, 0), "a stored value is not a formula to evaluate"
+    assert_nil evaluator.result("Nope", 1, 0)
+  end
+
+  def test_forward_and_cross_sheet_dependencies
+    store = store("Log" => { "A1" => "=Week!A5+A9", "A9" => "=1+1" }, "Week" => { "A5" => "=Log!A9*10" })
+
+    assert_equal 22.0, result(E.new(store), "Log", "A1")
+  end
+
+  def test_circular_references
+    store = store("Log" => { "A1" => "=A1+1", "B1" => "=B2", "B2" => "=B3", "B3" => "=B1", "C1" => "=B2+1",
+                             "D1" => "=IF(1,1,D1)", "E1" => "=IF(E2,1,2)", "E2" => "=E1" })
+    evaluator = E.new(store)
+
+    assert_equal :circular, result(evaluator, "Log", "A1")
+    assert_equal :dependency, result(evaluator, "Log", "C1")
+    assert_equal %i[circular circular circular], %w[B1 B2 B3].map { result(evaluator, "Log", _1) }
+    assert_equal 1.0, result(evaluator, "Log", "D1"), "a loop through a branch not taken is not one"
+    assert_equal :circular, result(evaluator, "Log", "E1")
+  end
+
+  # Order does not change results: each cell is asked for first in turn.
+  def test_order_does_not_matter
+    cells = { "A1" => "=B1+C1", "B1" => "=C1*2", "C1" => 3, "D1" => "=D2", "D2" => "=D1", "E1" => "=D1+A1" }
+    expected = { "A1" => 9.0, "B1" => 6.0, "D1" => :circular, "D2" => :circular, "E1" => :dependency }
+    expected.each_key do |first|
+      evaluator = E.new(store("Log" => cells))
+      result(evaluator, "Log", first)
+      expected.each { |reference, value| assert_equal value, result(evaluator, "Log", reference), "#{first}, #{reference}" }
+    end
+  end
+
+  def test_depth_limit
+    cells = (1..100).to_h { |row| ["A#{row}", "=A#{row + 1}+1"] }.merge("A101" => 0)
+
+    assert_equal 100.0, result(E.new(store("Log" => cells), max_depth: 100), "Log", "A1")
+    limited = E.new(store("Log" => cells), max_depth: 99)
+    assert_equal :dependency, result(limited, "Log", "A1")
+    assert_equal :limit, result(limited, "Log", "A100")
+    assert_equal 100.0, result(E.new(store("Log" => cells), max_depth: nil), "Log", "A1")
+  end
+
+  # A long chain is evaluated without deep recursion.
+  def test_long_chain_without_a_depth_limit
+    cells = (1..20_000).to_h { |row| ["A#{row}", "=A#{row + 1}+1"] }.merge("A20001" => 0)
+
+    assert_equal 20_000.0, result(E.new(store("Log" => cells), max_depth: nil), "Log", "A1")
+  end
+
+  def test_step_limit
+    cells = (1..100).to_h { |row| ["A#{row}", row] }
+
+    assert_equal 5050.0, eval("SUM(A:A)", cells, limits: { max_steps: 100 })
+    assert_equal :limit, eval("SUM(A:A)", cells, limits: { max_steps: 99 })
+    store = store("Log" => cells.merge("B1" => "=SUM(A:A)", "B2" => "=1+1"))
+    evaluator = E.new(store, max_steps: 99)
+    assert_equal :limit, result(evaluator, "Log", "B1")
+    assert_equal :limit, result(evaluator, "Log", "B2"), "nothing more is evaluated once a limit is reached"
+  end
+
+  def test_formula_limit
+    cells = { "A1" => "=1", "A2" => "=2", "A3" => "=A1+A2" }
+    evaluator = E.new(store("Log" => cells), max_formulas: 2)
+
+    assert_equal 1.0, result(evaluator, "Log", "A1")
+    assert_equal 2.0, result(evaluator, "Log", "A2")
+    assert_equal :limit, result(evaluator, "Log", "A3")
+    assert_equal 1.0, result(evaluator, "Log", "A1"), "results already found stay"
+  end
+
+  # A wide range read by many formulas is bounded by the step limit, and
+  # ranges are read by the cells stored, not their size.
+  def test_wide_ranges
+    cells = { "A1" => 1, "A1048576" => 2, "XFD1" => 3 }
+    many = (2..1_001).to_h { |row| ["B#{row}", "=SUM(A:A)+SUM(1:1)"] }
+    evaluator = E.new(store("Log" => cells.merge(many)), max_steps: 3_000)
+
+    assert_equal 7.0, result(evaluator, "Log", "B2")
+    results = (2..1_001).map { result(evaluator, "Log", "B#{_1}") }
+    assert_includes results, :limit
+    assert_equal 7.0, results.first
+  end
+
+  REASONS = %i[function external name unsupported circular dependency limit].freeze
+
+  # Random formulas over random cells give a value or a reason, never an
+  # exception, within the limits.
+  def test_random_formulas
+    pieces = %w[A1 A2 B1 B2 A:A 1:2 A1:B2 Week!A1 Nope!A1 SUM( AVERAGE( MIN( MAX( COUNT( ROUND( IF( NOW( ( ) , + - * / ^ %
+                = <> < <= > >= 0 1 2.5 -1 1E308 1E-308 "x" "1.5" "" TRUE FALSE #N/A #DIV/0!]
+    values = [nil, 0.0, 1.0, -2.5, 1e308, "x", "1.5", "", true, false, F::ErrorValue.new("#N/A"), F::Store::ISO]
+    random = Random.new(20_261_209)
+    500.times do |run|
+      store = F::Store.new(%w[Log Week])
+      %w[A1 A2 B1 B2].each do |reference|
+        row, column = SheetKit::Reference.parse(reference)
+        if random.rand(3).zero?
+          text = Array.new(random.rand(1..8)) { pieces[random.rand(pieces.size)] }.join
+          store.add_formula("Log", row, column, F.parse(text))
+        else
+          value = values[random.rand(values.size)]
+          store.add("Log", row, column, value) unless value.nil?
+        end
+      end
+      store.add("Week", 1, 0, 3.0)
+      text = Array.new(random.rand(1..10)) { pieces[random.rand(pieces.size)] }.join
+      store.add_formula("Log", 9, 9, F.parse(text))
+      evaluator = E.new(store, max_steps: 10_000)
+      [[9, 9], [1, 0], [2, 1]].each do |row, column|
+        result = evaluator.result("Log", row, column)
+        next if result.nil?
+
+        assert(REASONS.include?(result.reason) || allowed?(result.value), "run #{run}: #{text.inspect} #{result.inspect}")
+      end
+    end
+  end
+
+  def allowed?(value)
+    case value
+    when Float then value.finite? && !(value.zero? && 1.0 / value < 0)
+    when String, true, false, F::ErrorValue then true
+    else false
+    end
+  end
+
+  def test_store_ranges
+    store = F::Store.new(["Log"])
+    [[5, 2], [1, 9], [5, 0], [3, 3], [1, 0]].each { |row, column| store.add("Log", row, column, (row * 10) + column) }
+    cells = ->(first, last) { [].tap { |found| store.each_in("log", first, last) { |row, column, _| found << [row, column] } } }
+
+    assert_equal [[1, 0], [1, 9], [3, 3], [5, 0], [5, 2]], cells.call([nil, nil], [nil, nil])
+    assert_equal [[3, 3], [5, 0], [5, 2]], cells.call([2, nil], [nil, nil])
+    assert_equal [[1, 0], [5, 0]], cells.call([nil, 0], [nil, 0])
+    assert_equal [[3, 3], [5, 2]], cells.call([2, 1], [5, 3])
+    assert_empty cells.call([6, nil], [9, nil])
+    assert_nil store.sheet("Week")
+  end
+end
