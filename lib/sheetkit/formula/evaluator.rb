@@ -6,22 +6,30 @@ module SheetKit
     # rules of SPECIFICATION.md, section 6.7. Internal API.
     #
     #   evaluator = Evaluator.new(store, max_depth: 64, max_steps: 10_000_000, max_formulas: 100_000)
-    #   evaluator.result("log", 7, 4)  # => Result(value: 175.0) or Result(reason: :circular)
+    #   evaluator.result(0, 7, 4)  # sheet index, row, column
+    #   # => Result(value: 175.0) or Result(reason: :circular)
     #
     # A value is a Float, a String, true or false, or an ErrorValue.
     #
     # Formulas are evaluated as they are needed, so only the branch IF
-    # takes is ever a dependency. When a formula needs one that has no
-    # result yet, its evaluation stops, the other is evaluated, and the
-    # first starts again; Ruby's stack holds one formula at a time, never a
-    # chain of them. A formula needed while it is itself waiting is part of
-    # a circular reference.
+    # takes is ever a dependency. When a formula needs others that have no
+    # result yet (every one in a range it reads, the first of single
+    # references), its evaluation stops, those are evaluated, and the first
+    # starts again; Ruby's stack holds one formula at a time, never a chain
+    # of them. A formula needed while it is itself waiting is part of a
+    # circular reference.
     #
-    # Limits (nil switches one off): max_depth formulas waiting on one
-    # another, max_steps values read (each cell of a range every time it is
-    # read, again when a formula starts over), max_formulas formulas
-    # evaluated. A formula past max_depth is :limit; once max_steps or
-    # max_formulas is reached, every formula not yet evaluated is :limit.
+    # Limits (nil switches one off):
+    # - max_depth: levels of formulas below the one asked for. A formula
+    #   that needs one deeper is :dependency, and the deeper one is left to
+    #   be evaluated when it is asked for itself; so under this limit
+    #   results depend on the order cells are asked in.
+    # - max_steps: values read (each cell of a range every time it is
+    #   read, again when a formula starts over, and each row or column a
+    #   range walks without a cell in it).
+    # - max_formulas: formulas evaluated.
+    # Once max_steps or max_formulas is reached, every formula not yet
+    # evaluated is :limit. A formula that cannot be read keeps its reason.
     class Evaluator
       Result = Struct.new(:value, :reason)
 
@@ -35,13 +43,13 @@ module SheetKit
         end
       end
 
-      # Stops one evaluation until cell has a result.
+      # Stops one evaluation until cells have results.
       class Need < StandardError
-        attr_reader :cell
+        attr_reader :cells
 
-        def initialize(cell)
-          @cell = cell
-          super("needs #{cell.inspect}")
+        def initialize(cells)
+          @cells = cells
+          super("needs #{cells.size} cells")
         end
       end
       private_constant :Stop, :Need
@@ -56,6 +64,9 @@ module SheetKit
       DIV0 = ErrorValue.new("#DIV/0!").freeze
       NUM = ErrorValue.new("#NUM!").freeze
       VALUE = ErrorValue.new("#VALUE!").freeze
+      CIRCULAR = Result.new(nil, :circular).freeze
+      DEPENDENCY = Result.new(nil, :dependency).freeze
+      LIMIT = Result.new(nil, :limit).freeze
 
       def initialize(store, max_depth: 64, max_steps: 10_000_000, max_formulas: 100_000)
         @store = store
@@ -66,12 +77,14 @@ module SheetKit
         @started = {}
         @steps = 0
         @stopped = false
+        @idle = method(:step)
       end
 
-      # The Result of the formula at a cell, or nil when the store holds no
-      # formula without a saved result there.
+      attr_reader :steps
+
+      # The Result of the formula at a cell (sheet by its index), or nil
+      # when the store holds no formula without a saved result there.
       def result(sheet, row, column)
-        sheet = @store.sheet(sheet) or return nil
         cell = [sheet, row, column]
         return nil unless @store.get(*cell).is_a?(Store::Pending)
 
@@ -82,55 +95,63 @@ module SheetKit
       private
 
       # Evaluates cell and what it needs, without recursion between
-      # formulas.
+      # formulas. waiting holds formulas to evaluate, the last first;
+      # those that have started and wait for others are active, with their
+      # place in waiting. The active formulas always form one chain, each
+      # needing the next, so a formula needed while active closes a loop.
       def settle(cell)
         waiting = [cell]
-        # Where each waiting formula is in waiting, to find a loop at once.
-        position = { cell => 0 }
+        active = {}
         until waiting.empty?
           current = waiting.last
-          outcome = @results[current] || attempt(current)
+          if @results.include?(current)
+            waiting.pop
+            next
+          end
+
+          outcome = attempt(current)
           if outcome.is_a?(Result)
             @results[current] = outcome
-            position.delete(waiting.pop)
-          elsif (at = position[outcome])
+            active.delete(waiting.pop)
+            next
+          end
+
+          active[current] ||= waiting.size - 1
+          if (at = outcome.filter_map { |needed| active[needed] }.min)
             # The formulas from the one needed again up to here form a loop.
-            waiting.slice!(at..).each do |member|
-              @results[member] = Result.new(nil, :circular)
-              position.delete(member)
-            end
-          elsif @max_depth && waiting.size >= @max_depth
-            @results[outcome] = Result.new(nil, :limit)
+            waiting.slice!(at..).each { |member| @results[member] = CIRCULAR if active.delete(member) }
+          elsif @max_depth && active.size > @max_depth
+            # The next level is too deep below the formula asked for.
+            @results[current] = DEPENDENCY
+            active.delete(waiting.pop)
           else
-            position[outcome] = waiting.size
-            waiting << outcome
+            outcome.reverse_each { |needed| waiting << needed }
           end
         end
       end
 
-      # A Result, or the cell that must be evaluated first.
+      # A Result, or the cells that must be evaluated first.
       def attempt(cell)
-        return Result.new(nil, :limit) if @stopped
+        formula = @store.get(*cell).formula
+        return Result.new(nil, formula) if formula.is_a?(Symbol)
+        return LIMIT if @stopped
 
         unless @started.include?(cell)
           @started[cell] = true
           return stop_all if @max_formulas && @started.size > @max_formulas
         end
-        formula = @store.get(*cell).formula
-        return Result.new(nil, formula) if formula.is_a?(Symbol)
-
         @sheet = cell[0]
         value = value(formula)
-        Result.new(value.nil? ? 0.0 : value, nil)
+        Result.new(value.is_a?(Float) ? Store.flush(value) : (value.nil? ? 0.0 : value), nil)
       rescue Stop => e
         Result.new(nil, e.reason)
       rescue Need => e
-        e.cell
+        e.cells
       end
 
       def stop_all
         @stopped = true
-        Result.new(nil, :limit)
+        LIMIT
       end
 
       def unsupported
@@ -155,7 +176,7 @@ module SheetKit
       def single(reference)
         row = reference.first.row
         column = reference.first.column
-        unsupported unless row && column && reference.first == reference.last
+        unsupported unless row && column && reference.last.row == row && reference.last.column == column
         read(sheet_of(reference), row, column)
       end
 
@@ -174,11 +195,11 @@ module SheetKit
       def stored(value, cell)
         case value
         when Store::Pending
-          result = @results[cell] or raise Need, cell
+          result = @results[cell] or raise Need, [cell]
           raise Stop, :dependency if result.reason
 
           result.value
-        when Store::ISO then unsupported
+        when Store::UNSUPPORTED then unsupported
         else value
         end
       end
@@ -233,11 +254,12 @@ module SheetKit
         finite(base**exponent)
       end
 
-      # A Float, without -0.0; #NUM! for a result that is not finite.
+      # A Float, without -0.0 and with numbers below Excel's smallest as 0;
+      # #NUM! for a result that is not finite.
       def finite(number)
         return NUM unless number.finite?
 
-        number.zero? ? 0.0 : number
+        Store.flush(number)
       end
 
       # A value as a number for arithmetic, or the error it holds.
@@ -341,8 +363,16 @@ module SheetKit
         digits = digits.truncate.clamp(-400, 400)
         # Half away from zero, on the shortest decimal that gives back the
         # double, as Excel rounds 2.675 to 2.68.
-        finite(Rational(number.to_s).round(digits, half: :up).to_f)
+        rounded = Rational(number.to_s).round(digits, half: :up)
+        return NUM if rounded.abs > LARGEST
+
+        # Float() of the decimal is the nearest double; Rational#to_f may
+        # not be.
+        text = digits.positive? ? "#{(rounded * (10**digits)).to_i}e-#{digits}" : rounded.to_i.to_s
+        finite(Float(text))
       end
+
+      LARGEST = Rational(Float::MAX)
 
       def aggregate(name, args)
         numbers = []
@@ -355,18 +385,30 @@ module SheetKit
 
       # Numbers of the stored cells in a range; text, booleans and empty
       # cells are skipped. The first error is returned, except by COUNT.
+      # Every formula in the range without a result is asked for at once,
+      # so the formula starts again only once.
       def collect_range(name, reference, numbers)
         sheet = sheet_of(reference)
         first = [reference.first.row, reference.first.column]
         last = [reference.last.row, reference.last.column]
-        @store.each_in(sheet, first, last) do |row, column, stored|
+        missing = nil
+        @store.each_in(sheet, first, last, @idle) do |row, column, stored|
           step
-          value = stored(stored, [sheet, row, column])
+          cell = [sheet, row, column]
+          if stored.is_a?(Store::Pending) && !@results.include?(cell)
+            (missing ||= []) << cell
+            next
+          end
+          next if missing
+
+          value = stored(stored, cell)
           case value
           when Float then numbers << value
           when ErrorValue then return value unless name == "COUNT"
           end
         end
+        raise Need, missing if missing
+
         nil
       end
 

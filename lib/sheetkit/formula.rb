@@ -98,8 +98,8 @@ module SheetKit
                     Corner.new(bottom.row, right.column, bottom.row_absolute, right.column_absolute))
     end
 
-    # The Float of unsigned decimal text ("57.5", ".5", "1E3"), or nil when
-    # it is beyond the largest double. Its size is worked out from the text
+    # The nearest double to unsigned decimal text ("57.5", ".5", "1E3"),
+    # or nil when it is beyond the largest double. Its size is worked out from the text
     # first, so that no conversion goes out of range (Ruby would warn and
     # quote the text). Below Excel's smallest number (Float::MIN,
     # 2.2250738585072014E-308) it is 0, as Excel makes it.
@@ -119,12 +119,19 @@ module SheetKit
       return nil if magnitude > 308
       return 0.0 if magnitude < -308
 
-      exact = Rational(Integer(digits, 10)) * (Rational(10)**(power - fraction.size))
-      return nil if exact > Float::MAX
-      return 0.0 if exact < Float::MIN
+      significant = digits.sub(/\A0+/, "")
+      exponent = power - fraction.size
+      exact = Rational(Integer(significant, 10)) * (Rational(10)**exponent)
+      return nil if exact > LARGEST
+      return 0.0 if exact < SMALLEST
 
-      exact.to_f
+      # Float() of decimal text is the nearest double; Rational#to_f is not
+      # always. The text is in range, so Float() never warns.
+      Float("#{significant}e#{exponent}")
     end
+
+    LARGEST = Rational(Float::MAX)
+    SMALLEST = Rational(Float::MIN)
 
     # The exponent as an Integer, :huge for one far above any double, or
     # nil for one far below (the number is then 0).
