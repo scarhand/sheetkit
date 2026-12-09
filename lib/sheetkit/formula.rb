@@ -98,6 +98,47 @@ module SheetKit
                     Corner.new(bottom.row, right.column, bottom.row_absolute, right.column_absolute))
     end
 
+    # The Float of unsigned decimal text ("57.5", ".5", "1E3"), or nil when
+    # it is beyond the largest double. Its size is worked out from the text
+    # first, so that no conversion goes out of range (Ruby would warn and
+    # quote the text). Below Excel's smallest number (Float::MIN,
+    # 2.2250738585072014E-308) it is 0, as Excel makes it.
+    def decimal(text)
+      mantissa, exponent = text.downcase.split("e", 2)
+      whole, fraction = mantissa.split(".", 2)
+      fraction = fraction.to_s
+      digits = "#{whole}#{fraction}"
+      return 0.0 unless digits.match?(/[1-9]/)
+
+      power = exponent_of(exponent) or return 0.0
+      return nil if power == :huge
+
+      # The power of ten of the first significant digit.
+      leading = whole.sub(/\A0+/, "")
+      magnitude = power + (leading.empty? ? -(fraction[/\A0*/].size + 1) : leading.size - 1)
+      return nil if magnitude > 308
+      return 0.0 if magnitude < -308
+
+      exact = Rational(Integer(digits, 10)) * (Rational(10)**(power - fraction.size))
+      return nil if exact > Float::MAX
+      return 0.0 if exact < Float::MIN
+
+      exact.to_f
+    end
+
+    # The exponent as an Integer, :huge for one far above any double, or
+    # nil for one far below (the number is then 0).
+    def exponent_of(text)
+      return 0 if text.nil?
+
+      negative = text.start_with?("-")
+      digits = text.delete("+-").sub(/\A0+/, "")
+      return (negative ? nil : :huge) if digits.size > 5
+
+      value = digits.empty? ? 0 : Integer(digits, 10)
+      negative ? -value : value
+    end
+
     def move_corner(corner, rows, columns)
       row = corner.row
       row += rows if row && !corner.row_absolute

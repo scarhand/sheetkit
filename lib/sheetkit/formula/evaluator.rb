@@ -1,0 +1,404 @@
+# frozen_string_literal: true
+
+module SheetKit
+  module Formula
+    # Evaluates the formulas of a Store that have no saved result, by the
+    # rules of SPECIFICATION.md, section 6.7. Internal API.
+    #
+    #   evaluator = Evaluator.new(store, max_depth: 64, max_steps: 10_000_000, max_formulas: 100_000)
+    #   evaluator.result("log", 7, 4)  # => Result(value: 175.0) or Result(reason: :circular)
+    #
+    # A value is a Float, a String, true or false, or an ErrorValue.
+    #
+    # Formulas are evaluated as they are needed, so only the branch IF
+    # takes is ever a dependency. When a formula needs one that has no
+    # result yet, its evaluation stops, the other is evaluated, and the
+    # first starts again; Ruby's stack holds one formula at a time, never a
+    # chain of them. A formula needed while it is itself waiting is part of
+    # a circular reference.
+    #
+    # Limits (nil switches one off): max_depth formulas waiting on one
+    # another, max_steps values read (each cell of a range every time it is
+    # read, again when a formula starts over), max_formulas formulas
+    # evaluated. A formula past max_depth is :limit; once max_steps or
+    # max_formulas is reached, every formula not yet evaluated is :limit.
+    class Evaluator
+      Result = Struct.new(:value, :reason)
+
+      # Stops one evaluation with a reason.
+      class Stop < StandardError
+        attr_reader :reason
+
+        def initialize(reason)
+          @reason = reason
+          super(reason.to_s)
+        end
+      end
+
+      # Stops one evaluation until cell has a result.
+      class Need < StandardError
+        attr_reader :cell
+
+        def initialize(cell)
+          @cell = cell
+          super("needs #{cell.inspect}")
+        end
+      end
+      private_constant :Stop, :Need
+
+      AGGREGATES = %w[SUM AVERAGE MIN MAX COUNT].freeze
+      ARITHMETIC = %w[+ - * / ^].freeze
+      # Text Excel reads as a number in every language.
+      PLAIN = /\A *([+-]?) *((?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?) *\z/
+      # Text whose order SheetKit knows Excel's to be: its collation skips
+      # hyphens and apostrophes and depends on the language for the rest.
+      ORDERED_TEXT = /\A[A-Za-z0-9 ]*\z/
+      DIV0 = ErrorValue.new("#DIV/0!").freeze
+      NUM = ErrorValue.new("#NUM!").freeze
+      VALUE = ErrorValue.new("#VALUE!").freeze
+
+      def initialize(store, max_depth: 64, max_steps: 10_000_000, max_formulas: 100_000)
+        @store = store
+        @max_depth = max_depth
+        @max_steps = max_steps
+        @max_formulas = max_formulas
+        @results = {}
+        @started = {}
+        @steps = 0
+        @stopped = false
+      end
+
+      # The Result of the formula at a cell, or nil when the store holds no
+      # formula without a saved result there.
+      def result(sheet, row, column)
+        sheet = @store.sheet(sheet) or return nil
+        cell = [sheet, row, column]
+        return nil unless @store.get(*cell).is_a?(Store::Pending)
+
+        settle(cell)
+        @results.fetch(cell)
+      end
+
+      private
+
+      # Evaluates cell and what it needs, without recursion between
+      # formulas.
+      def settle(cell)
+        waiting = [cell]
+        # Where each waiting formula is in waiting, to find a loop at once.
+        position = { cell => 0 }
+        until waiting.empty?
+          current = waiting.last
+          outcome = @results[current] || attempt(current)
+          if outcome.is_a?(Result)
+            @results[current] = outcome
+            position.delete(waiting.pop)
+          elsif (at = position[outcome])
+            # The formulas from the one needed again up to here form a loop.
+            waiting.slice!(at..).each do |member|
+              @results[member] = Result.new(nil, :circular)
+              position.delete(member)
+            end
+          elsif @max_depth && waiting.size >= @max_depth
+            @results[outcome] = Result.new(nil, :limit)
+          else
+            position[outcome] = waiting.size
+            waiting << outcome
+          end
+        end
+      end
+
+      # A Result, or the cell that must be evaluated first.
+      def attempt(cell)
+        return Result.new(nil, :limit) if @stopped
+
+        unless @started.include?(cell)
+          @started[cell] = true
+          return stop_all if @max_formulas && @started.size > @max_formulas
+        end
+        formula = @store.get(*cell).formula
+        return Result.new(nil, formula) if formula.is_a?(Symbol)
+
+        @sheet = cell[0]
+        value = value(formula)
+        Result.new(value.nil? ? 0.0 : value, nil)
+      rescue Stop => e
+        Result.new(nil, e.reason)
+      rescue Need => e
+        e.cell
+      end
+
+      def stop_all
+        @stopped = true
+        Result.new(nil, :limit)
+      end
+
+      def unsupported
+        raise Stop, :unsupported
+      end
+
+      # One value of node: nil for an empty cell.
+      def value(node)
+        case node
+        when Number, Text, Bool then node.value
+        when ErrorValue then node
+        when Reference then single(node)
+        when Unary then unary(node)
+        when Binary then binary(node)
+        when Call then call(node)
+        else unsupported
+        end
+      end
+
+      # The value of a reference to one cell; a range where one value is
+      # expected is Excel's implicit intersection, which is not evaluated.
+      def single(reference)
+        row = reference.first.row
+        column = reference.first.column
+        unsupported unless row && column && reference.first == reference.last
+        read(sheet_of(reference), row, column)
+      end
+
+      def sheet_of(reference)
+        return @sheet unless reference.sheet
+
+        @store.sheet(reference.sheet) || unsupported
+      end
+
+      def read(sheet, row, column)
+        step
+        stored(@store.get(sheet, row, column), [sheet, row, column])
+      end
+
+      # A stored value, with a pending formula replaced by its result.
+      def stored(value, cell)
+        case value
+        when Store::Pending
+          result = @results[cell] or raise Need, cell
+          raise Stop, :dependency if result.reason
+
+          result.value
+        when Store::ISO then unsupported
+        else value
+        end
+      end
+
+      def step
+        @steps += 1
+        return unless @max_steps && @steps > @max_steps
+
+        @stopped = true
+        raise Stop, :limit
+      end
+
+      def unary(node)
+        operand = value(node.operand)
+        return operand if node.op == :plus
+
+        number = number(operand)
+        return number if number.is_a?(ErrorValue)
+
+        finite(node.op == :negate ? -number : number / 100.0)
+      end
+
+      def binary(node)
+        left = value(node.left)
+        right = value(node.right)
+        return arithmetic(node.op, left, right) if ARITHMETIC.include?(node.op)
+
+        compare(node.op, left, right)
+      end
+
+      def arithmetic(op, left, right)
+        a = number(left)
+        return a if a.is_a?(ErrorValue)
+
+        b = number(right)
+        return b if b.is_a?(ErrorValue)
+
+        case op
+        when "+" then finite(a + b)
+        when "-" then finite(a - b)
+        when "*" then finite(a * b)
+        when "/" then b.zero? ? DIV0 : finite(a / b)
+        else power(a, b)
+        end
+      end
+
+      def power(base, exponent)
+        return NUM if base.zero? && exponent.zero?
+        return DIV0 if base.zero? && exponent.negative?
+        return NUM if base.negative? && exponent != exponent.truncate
+
+        finite(base**exponent)
+      end
+
+      # A Float, without -0.0; #NUM! for a result that is not finite.
+      def finite(number)
+        return NUM unless number.finite?
+
+        number.zero? ? 0.0 : number
+      end
+
+      # A value as a number for arithmetic, or the error it holds.
+      def number(value)
+        case value
+        when ErrorValue, Float then value
+        when nil, false then 0.0
+        when true then 1.0
+        when String then text_number(value) || unsupported
+        else unsupported
+        end
+      end
+
+      # The number of text Excel reads the same way in every language, or
+      # nil.
+      def text_number(text)
+        match = PLAIN.match(text) or return nil
+        number = Formula.decimal(match[2]) or return nil
+        match[1] == "-" ? finite(-number) : number
+      end
+
+      RANKS = { Float => 0, String => 1, TrueClass => 2, FalseClass => 2 }.freeze
+      EMPTY = { 0 => 0.0, 1 => "", 2 => false }.freeze
+
+      def compare(op, left, right)
+        return left if left.is_a?(ErrorValue)
+        return right if right.is_a?(ErrorValue)
+
+        left = EMPTY.fetch(RANKS.fetch(right.class)) if left.nil? && !right.nil?
+        right = EMPTY.fetch(RANKS.fetch(left.class)) if right.nil? && !left.nil?
+        order = left.nil? ? 0 : ordering(op, left, right)
+        case op
+        when "=" then order.zero?
+        when "<>" then !order.zero?
+        when "<" then order.negative?
+        when ">" then order.positive?
+        when "<=" then !order.positive?
+        else !order.negative?
+        end
+      end
+
+      def ordering(op, left, right)
+        ranks = RANKS.fetch(left.class) <=> RANKS.fetch(right.class)
+        return ranks unless ranks.zero?
+
+        case left
+        when Float then numbers(left, right)
+        when String then texts(op, left, right)
+        else (left ? 1 : 0) <=> (right ? 1 : 0)
+        end
+      end
+
+      # Excel compares numbers to 15 significant digits: two that differ
+      # only beyond them are not compared here.
+      def numbers(left, right)
+        return 0 if left == right
+        unsupported if format("%.14e", left) == format("%.14e", right)
+
+        left <=> right
+      end
+
+      def texts(op, left, right)
+        return (left.casecmp?(right) ? 0 : 1) if %w[= <>].include?(op)
+        unsupported unless left.match?(ORDERED_TEXT) && right.match?(ORDERED_TEXT)
+
+        left.downcase <=> right.downcase
+      end
+
+      def call(node)
+        return aggregate(node.name, node.args) if AGGREGATES.include?(node.name)
+        return round(node.args) if node.name == "ROUND"
+
+        branch(node.args)
+      end
+
+      # IF: only the branch taken is evaluated.
+      def branch(args)
+        condition = args[0].is_a?(Missing) ? false : value(args[0])
+        return condition if condition.is_a?(ErrorValue)
+
+        taken = case condition
+                when nil, false then false
+                when true then true
+                when Float then !condition.zero?
+                else unsupported
+                end
+        return false if !taken && args.size == 2
+
+        chosen = args[taken ? 1 : 2]
+        chosen.is_a?(Missing) ? 0.0 : value(chosen)
+      end
+
+      def round(args)
+        unsupported if args.any?(Missing)
+        number = number(value(args[0]))
+        return number if number.is_a?(ErrorValue)
+
+        digits = number(value(args[1]))
+        return digits if digits.is_a?(ErrorValue)
+
+        digits = digits.truncate.clamp(-400, 400)
+        # Half away from zero, on the shortest decimal that gives back the
+        # double, as Excel rounds 2.675 to 2.68.
+        finite(Rational(number.to_s).round(digits, half: :up).to_f)
+      end
+
+      def aggregate(name, args)
+        numbers = []
+        args.each do |arg|
+          error = arg.is_a?(Reference) ? collect_range(name, arg, numbers) : collect_value(name, arg, numbers)
+          return error if error
+        end
+        reduce(name, numbers)
+      end
+
+      # Numbers of the stored cells in a range; text, booleans and empty
+      # cells are skipped. The first error is returned, except by COUNT.
+      def collect_range(name, reference, numbers)
+        sheet = sheet_of(reference)
+        first = [reference.first.row, reference.first.column]
+        last = [reference.last.row, reference.last.column]
+        @store.each_in(sheet, first, last) do |row, column, stored|
+          step
+          value = stored(stored, [sheet, row, column])
+          case value
+          when Float then numbers << value
+          when ErrorValue then return value unless name == "COUNT"
+          end
+        end
+        nil
+      end
+
+      # A value given directly: numbers, booleans and plain numeric text
+      # count.
+      def collect_value(name, arg, numbers)
+        unsupported if arg.is_a?(Missing)
+        value = value(arg)
+        case value
+        when ErrorValue then return value unless name == "COUNT"
+        when Float then numbers << value
+        when true, false then numbers << (value ? 1.0 : 0.0)
+        when String then numbers << (text_number(value) || unsupported)
+        end
+        nil
+      end
+
+      # Left to right, one addition at a time, as Excel adds: Array#sum
+      # compensates for rounding, which Excel does not.
+      def sum(numbers)
+        numbers.inject(0.0) { |total, number| total + number }
+      end
+
+      def reduce(name, numbers)
+        case name
+        when "SUM" then finite(sum(numbers))
+        when "AVERAGE" then numbers.empty? ? DIV0 : finite(sum(numbers) / numbers.size)
+        when "MIN" then numbers.min || 0.0
+        when "MAX" then numbers.max || 0.0
+        else numbers.size.to_f
+        end
+      end
+    end
+  end
+end

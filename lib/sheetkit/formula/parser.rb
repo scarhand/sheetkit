@@ -211,43 +211,9 @@ module SheetKit
         ErrorValue.new(value.upcase)
       end
 
-      # A number literal as a Float. Its size is worked out from the text
-      # first, so that no conversion goes out of range (Ruby would warn and
-      # quote the text): above the largest double it is not evaluated, and
-      # below Excel's smallest number (Float::MIN, 2.2250738585072014E-308)
-      # it is 0, as Excel makes it.
       def number
         value = @scanner.scan(NUMBER) or stop(:unsupported)
-        mantissa, exponent = value.downcase.split("e", 2)
-        whole, fraction = mantissa.split(".", 2)
-        digits = "#{whole}#{fraction}"
-        return Number.new(0.0) unless digits.match?(/[1-9]/)
-
-        power = exponent_of(exponent) or return Number.new(0.0)
-        stop(:unsupported) if power == :huge
-        # The power of ten of the first significant digit.
-        leading = whole.sub(/\A0+/, "")
-        magnitude = power + (leading.empty? ? -(fraction.to_s[/\A0*/].size + 1) : leading.size - 1)
-        stop(:unsupported) if magnitude > 308
-        return Number.new(0.0) if magnitude < -308
-
-        exact = Rational(Integer(digits, 10)) * (Rational(10)**(power - fraction.to_s.size))
-        stop(:unsupported) if exact > Float::MAX
-        return Number.new(0.0) if exact < Float::MIN
-
-        Number.new(exact.to_f)
-      end
-
-      # The exponent as an Integer, :huge for one far above any double, or
-      # nil for one far below (the number is then 0).
-      def exponent_of(text)
-        return 0 if text.nil?
-
-        negative = text.start_with?("-")
-        digits = text.delete("+-").sub(/\A0+/, "")
-        return (negative ? nil : :huge) if digits.size > 5
-
-        negative ? -Integer(digits.empty? ? "0" : digits, 10) : Integer(digits.empty? ? "0" : digits, 10)
+        Number.new(Formula.decimal(value) || stop(:unsupported))
       end
 
       def quoted_sheet
