@@ -8,16 +8,18 @@ class EvaluatorTest < Minitest::Test
   F = SheetKit::Formula
   E = F::Evaluator
 
-  # Builds a store from { "Log" => { "A1" => value or "=formula" } }.
+  # Builds a store from { "Log" => { "A1" => value or "=formula" } }; the
+  # sheets have their indexes in that order.
   def store(sheets)
-    store = F::Store.new(sheets.keys)
-    sheets.each do |sheet, cells|
+    @names = sheets.keys
+    store = F::Store.new(@names)
+    sheets.each_with_index do |(_name, cells), sheet|
       cells.each do |reference, value|
         row, column = SheetKit::Reference.parse(reference)
         if value.is_a?(String) && value.start_with?("=")
           store.add_formula(sheet, row, column, F.parse(value[1..]))
         else
-          store.add(sheet, row, column, value.is_a?(Integer) ? value.to_f : value)
+          store.add(sheet, row, column, value)
         end
       end
     end
@@ -34,9 +36,10 @@ class EvaluatorTest < Minitest::Test
     result(evaluator, "Log", "XFD1048576")
   end
 
+  # sheet is a name of the store built last.
   def result(evaluator, sheet, reference)
     row, column = SheetKit::Reference.parse(reference)
-    result = evaluator.result(sheet, row, column)
+    result = evaluator.result(@names.index(sheet), row, column)
     result.reason || shown(result.value)
   end
 
@@ -57,7 +60,7 @@ class EvaluatorTest < Minitest::Test
     assert_equal :unsupported, eval("Nope!A1")
     assert_equal :unsupported, eval("A1:A3+1", "A1" => 1)
     assert_equal :unsupported, eval("A1:A3")
-    assert_equal :unsupported, eval("A1", "A1" => F::Store::ISO)
+    assert_equal :unsupported, eval("A1", "A1" => F::Store::UNSUPPORTED)
     assert_equal "#REF!", eval("#REF!+1")
   end
 
@@ -207,8 +210,8 @@ class EvaluatorTest < Minitest::Test
     assert_equal :function, result(evaluator, "Log", "C1")
     assert_equal :dependency, result(evaluator, "Log", "C2")
     assert_equal :dependency, result(evaluator, "Log", "C3")
-    assert_nil evaluator.result("Log", 1, 0), "a stored value is not a formula to evaluate"
-    assert_nil evaluator.result("Nope", 1, 0)
+    assert_nil evaluator.result(0, 1, 0), "a stored value is not a formula to evaluate"
+    assert_nil evaluator.result(5, 1, 0)
   end
 
   def test_forward_and_cross_sheet_dependencies
@@ -243,11 +246,16 @@ class EvaluatorTest < Minitest::Test
   def test_depth_limit
     cells = (1..100).to_h { |row| ["A#{row}", "=A#{row + 1}+1"] }.merge("A101" => 0)
 
-    assert_equal 100.0, result(E.new(store("Log" => cells), max_depth: 100), "Log", "A1")
-    limited = E.new(store("Log" => cells), max_depth: 99)
+    # A100 is 99 levels below A1.
+    assert_equal 100.0, result(E.new(store("Log" => cells), max_depth: 99), "Log", "A1")
+    limited = E.new(store("Log" => cells), max_depth: 98)
     assert_equal :dependency, result(limited, "Log", "A1")
-    assert_equal :limit, result(limited, "Log", "A100")
+    assert_equal :dependency, result(limited, "Log", "A99"), "A99 needed a formula too deep below A1"
+    assert_equal 1.0, result(limited, "Log", "A100"), "the deeper formula is evaluated when asked for"
     assert_equal 100.0, result(E.new(store("Log" => cells), max_depth: nil), "Log", "A1")
+    assert_equal :dependency, result(E.new(store("Log" => { "A1" => "=A2", "A2" => "=A3", "A3" => "=1" }), max_depth: 1), "Log", "A1")
+    assert_equal 1.0, result(E.new(store("Log" => { "A1" => "=A2", "A2" => "=1" }), max_depth: 1), "Log", "A1"),
+                 "one level below"
   end
 
   # A long chain is evaluated without deep recursion.
@@ -260,8 +268,8 @@ class EvaluatorTest < Minitest::Test
   def test_step_limit
     cells = (1..100).to_h { |row| ["A#{row}", row] }
 
-    assert_equal 5050.0, eval("SUM(A:A)", cells, limits: { max_steps: 100 })
-    assert_equal :limit, eval("SUM(A:A)", cells, limits: { max_steps: 99 })
+    assert_equal 5050.0, eval("SUM(A1:A100)", cells, limits: { max_steps: 100 })
+    assert_equal :limit, eval("SUM(A1:A100)", cells, limits: { max_steps: 99 })
     store = store("Log" => cells.merge("B1" => "=SUM(A:A)", "B2" => "=1+1"))
     evaluator = E.new(store, max_steps: 99)
     assert_equal :limit, result(evaluator, "Log", "B1")
@@ -298,7 +306,7 @@ class EvaluatorTest < Minitest::Test
   def test_random_formulas
     pieces = %w[A1 A2 B1 B2 A:A 1:2 A1:B2 Week!A1 Nope!A1 SUM( AVERAGE( MIN( MAX( COUNT( ROUND( IF( NOW( ( ) , + - * / ^ %
                 = <> < <= > >= 0 1 2.5 -1 1E308 1E-308 "x" "1.5" "" TRUE FALSE #N/A #DIV/0!]
-    values = [nil, 0.0, 1.0, -2.5, 1e308, "x", "1.5", "", true, false, F::ErrorValue.new("#N/A"), F::Store::ISO]
+    values = [nil, 0.0, 1.0, -2.5, 1e308, "x", "1.5", "", true, false, F::ErrorValue.new("#N/A"), F::Store::UNSUPPORTED]
     random = Random.new(20_261_209)
     500.times do |run|
       store = F::Store.new(%w[Log Week])
@@ -306,18 +314,18 @@ class EvaluatorTest < Minitest::Test
         row, column = SheetKit::Reference.parse(reference)
         if random.rand(3).zero?
           text = Array.new(random.rand(1..8)) { pieces[random.rand(pieces.size)] }.join
-          store.add_formula("Log", row, column, F.parse(text))
+          store.add_formula(0, row, column, F.parse(text))
         else
           value = values[random.rand(values.size)]
-          store.add("Log", row, column, value) unless value.nil?
+          store.add(0, row, column, value) unless value.nil?
         end
       end
-      store.add("Week", 1, 0, 3.0)
+      store.add(1, 1, 0, 3.0)
       text = Array.new(random.rand(1..10)) { pieces[random.rand(pieces.size)] }.join
-      store.add_formula("Log", 9, 9, F.parse(text))
+      store.add_formula(0, 9, 9, F.parse(text))
       evaluator = E.new(store, max_steps: 10_000)
       [[9, 9], [1, 0], [2, 1]].each do |row, column|
-        result = evaluator.result("Log", row, column)
+        result = evaluator.result(0, row, column)
         next if result.nil?
 
         assert(REASONS.include?(result.reason) || allowed?(result.value), "run #{run}: #{text.inspect} #{result.inspect}")
@@ -335,8 +343,8 @@ class EvaluatorTest < Minitest::Test
 
   def test_store_ranges
     store = F::Store.new(["Log"])
-    [[5, 2], [1, 9], [5, 0], [3, 3], [1, 0]].each { |row, column| store.add("Log", row, column, (row * 10) + column) }
-    cells = ->(first, last) { [].tap { |found| store.each_in("log", first, last) { |row, column, _| found << [row, column] } } }
+    [[5, 2], [1, 9], [5, 0], [3, 3], [1, 0]].each { |row, column| store.add(0, row, column, (row * 10) + column) }
+    cells = ->(first, last) { [].tap { |found| store.each_in(0, first, last) { |row, column, _| found << [row, column] } } }
 
     assert_equal [[1, 0], [1, 9], [3, 3], [5, 0], [5, 2]], cells.call([nil, nil], [nil, nil])
     assert_equal [[3, 3], [5, 0], [5, 2]], cells.call([2, nil], [nil, nil])
@@ -344,5 +352,116 @@ class EvaluatorTest < Minitest::Test
     assert_equal [[3, 3], [5, 2]], cells.call([2, 1], [5, 3])
     assert_empty cells.call([6, nil], [9, nil])
     assert_nil store.sheet("Week")
+  end
+
+  # Review of PR #11, finding 2: ROUND gives the nearest double to the
+  # rounded decimal, so a number that needs no rounding is unchanged.
+  def test_round_gives_the_nearest_double
+    assert_equal 9489773067815.627, eval("ROUND(A1,3)", "A1" => 9489773067815.627)
+    assert_equal 1391817957.8774703, eval("ROUND(A1,17)", "A1" => 1391817957.8774703)
+    assert_equal 65989423.088021815, eval("ROUND(A1,10)", "A1" => 65989423.088021815)
+    assert_equal "#NUM!", eval("ROUND(A1,-308)", "A1" => 1.7976931348623157e308)
+    random = Random.new(11)
+    2_000.times do
+      x = (random.rand * (10**random.rand(0..12))).round(random.rand(0..6))
+      assert_equal x, eval("ROUND(A1,15)", "A1" => x), x.to_s
+    end
+  end
+
+  # Finding 3: a range over columns that hold nothing, in rows full of
+  # other cells, counts its work.
+  def test_empty_columns_of_full_rows_are_cheap_and_counted
+    cells = (1..100_000).to_h { |row| ["A#{row}", row] }
+    cells.merge!((1..1_000).to_h { |row| ["C#{row}", "=SUM(B:B)"] })
+    evaluator = E.new(store("Log" => cells), max_steps: 10_000)
+    started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    results = (1..1_000).map { |row| result(evaluator, "Log", "C#{row}") }
+
+    assert_operator Process.clock_gettime(Process::CLOCK_MONOTONIC) - started, :<, 1
+    assert_equal [0.0], results.uniq, "column B is walked by its own cells"
+
+    wide = F::Store.new(["Log"])
+    (0...1_000).each { |column| wide.add(0, 1, column, 1.0) }
+    (1..50).each { |row| wide.add(0, row, 999, 2.0) }
+    idle = 0
+    found = []
+    wide.each_in(0, [nil, 500], [nil, 500], -> { idle += 1 }) { |row, column, _| found << [row, column] }
+    assert_equal [[[1, 500]], 0], [found, idle]
+  end
+
+  # Finding 4: a total over formulas without results starts again once,
+  # not once for each of them.
+  def test_a_total_over_formulas_is_linear
+    cells = (2..20_001).to_h { |row| ["B#{row}", "=2*2"] }.merge("A1" => "=SUM(B2:B20001)")
+    evaluator = E.new(store("Log" => cells))
+
+    assert_equal 80_000.0, result(evaluator, "Log", "A1")
+    assert_operator evaluator.steps, :<, 50_000
+    column_first = E.new(store("Log" => cells))
+    result(column_first, "Log", "B2")
+    assert_equal 80_000.0, result(column_first, "Log", "A1")
+  end
+
+  def test_formulas_in_a_range_are_evaluated_in_order
+    cells = { "A1" => "=SUM(B1:B3)", "B1" => "=B2+1", "B2" => "=B3*2", "B3" => "=1", "C1" => "=SUM(D1:D2)",
+              "D1" => "=D2", "D2" => "=C1" }
+    evaluator = E.new(store("Log" => cells))
+
+    assert_equal 6.0, result(evaluator, "Log", "A1"), "B1 needs B2, which is waiting in the range but not started"
+    assert_equal %i[circular circular circular], %w[C1 D1 D2].map { result(evaluator, "Log", _1) }
+  end
+
+  # Finding 6: sheets whose names match without regard to case keep their
+  # own cells, and a reference by that name is :unsupported.
+  def test_sheet_names_that_collide
+    store = store("Log" => { "A1" => 1, "B1" => "=LOG!A1", "C1" => "=Week!A1" }, "LOG" => { "A1" => 2 },
+                  "Week" => { "A1" => 3 })
+    evaluator = E.new(store)
+
+    assert_equal :unsupported, result(evaluator, "Log", "B1")
+    assert_equal 3.0, result(evaluator, "Log", "C1")
+    assert_equal [1.0, 2.0], [store.get(0, 1, 0), store.get(1, 1, 0)]
+    assert_equal 0, F::Store.new(["Straße"]).sheet("STRASSE"), "full case folding, as Reader#find_sheet"
+    assert_nil F::Store.new([nil, "Log"]).sheet("Nope")
+  end
+
+  # Findings 7 and 9: no -0.0, and numbers below Excel's smallest are 0.
+  def test_negative_zero_and_tiny_numbers
+    %w[A1 +A1 IF(1,A1) MIN(A1) MAX(A1)].each do |formula|
+      value = eval(formula, "A1" => -0.0)
+      assert_equal [0.0, 1], [value, (1.0 / value).positive? ? 1 : -1], formula
+    end
+    assert_equal 0.0, eval("1E-300/1E10")
+    assert_equal 0.0, eval("A1", "A1" => 1e-310)
+    assert_equal 0.0, eval("1E-310")
+    assert_equal 2.2250738585072014e-308, eval("A1", "A1" => Float::MIN)
+  end
+
+  # Finding 8: the store takes Integers as Floats and anything else it
+  # cannot read as unsupported.
+  def test_values_the_store_converts
+    assert_equal true, eval("A1=5", "A1" => 5)
+    assert_equal 5.0, eval("SUM(A1)", "A1" => 5)
+    assert_equal 2.0**60, eval("A1", "A1" => 2**60)
+    assert_equal 12_345_678_901_234_567_890.0, eval("A1", "A1" => 12_345_678_901_234_567_890)
+    assert_equal :unsupported, eval("A1+1", "A1" => 10**400)
+    assert_equal :unsupported, eval("A1=1", "A1" => Rational(1, 3))
+    assert_equal :unsupported, eval("A1=1", "A1" => :x)
+    assert_raises(ArgumentError) { F::Store.new(["Log"]).add(1, 1, 0, 1.0) }
+    assert_raises(ArgumentError) { F::Store.new(["Log", nil]).add(1, 1, 0, 1.0) }
+  end
+
+  # Finding 10: a one-cell range with mixed $ is one cell.
+  def test_one_cell_with_mixed_marks
+    assert_equal 4.0, eval("A1:$A$1*2", "A1" => 2)
+    assert_equal :unsupported, eval("A1:A2*2", "A1" => 2)
+  end
+
+  # Finding 11: a formula that cannot be read keeps its reason after a
+  # limit is reached.
+  def test_reasons_after_a_limit
+    evaluator = E.new(store("Log" => { "A1" => "=1", "A2" => "=2", "A3" => "=NOW()" }), max_formulas: 1)
+
+    assert_equal [1.0, :limit, :function], %w[A1 A2 A3].map { result(evaluator, "Log", _1) }
   end
 end
