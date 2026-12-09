@@ -98,17 +98,19 @@ module SheetKit
 
     def each_workbook_row(sheet, clock, &block)
       emit = ->(row) { clock.outside { block.call(row) } }
-      computed = @functions && evaluation(sheet.index, clock)
-      with_worksheet(sheet.index, clock, computed: computed) { |worksheet| worksheet.each_row(&emit) }
+      # The shared strings and styles, read once for all passes.
+      parts = {}
+      computed = @functions && evaluation(sheet.index, clock, parts)
+      with_worksheet(sheet.index, clock, computed: computed, parts: parts) { |worksheet| worksheet.each_row(&emit) }
       nil
     end
 
     # The results of the sheet's formulas without a saved result, found in
     # passes of their own, or nil when it has none.
-    def evaluation(index, clock)
+    def evaluation(index, clock, parts)
       names = workbook.sheets.map { |entry| entry.target && entry.name }
       pass = lambda do |sheet, &block|
-        with_worksheet(sheet, clock) { |worksheet| worksheet.each_row(&block) }
+        with_worksheet(sheet, clock, parts: parts) { |worksheet| worksheet.each_row(&block) }
       end
       Workbook::Evaluation.new(names, functions: @functions, limits: @limits, &pass).run(index)
     end
@@ -149,7 +151,8 @@ module SheetKit
 
     # One pass over a worksheet: its shared strings and styles first, read
     # whole, since parts are read one at a time, then the worksheet itself.
-    def with_worksheet(index, clock, styles: true, computed: nil)
+    # parts, a Hash, keeps them for the next pass of the same each_row.
+    def with_worksheet(index, clock, styles: true, computed: nil, parts: nil)
       info = workbook
       entry = info.sheets.fetch(index)
       with_package(clock) do |package|
@@ -158,8 +161,13 @@ module SheetKit
         end
 
         context = { limits: @limits, clock: clock, source_label: source_label }
-        strings = styles && info.shared_strings_part && Workbook::SharedStrings.read(package, info.shared_strings_part, **context)
-        formats = styles && info.styles_part && Workbook::Styles.read(package, info.styles_part, **context)
+        if parts&.include?(:strings)
+          strings, formats = parts.values_at(:strings, :formats)
+        else
+          strings = styles && info.shared_strings_part && Workbook::SharedStrings.read(package, info.shared_strings_part, **context)
+          formats = styles && info.styles_part && Workbook::Styles.read(package, info.styles_part, **context)
+          parts&.update(strings: strings, formats: formats)
+        end
         yield Workbook::Worksheet.new(package, entry.target, strings: strings || nil, styles: formats || nil,
                                                           date1904: info.date1904, computed: computed, **context)
       end

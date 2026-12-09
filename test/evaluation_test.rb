@@ -214,13 +214,22 @@ class EvaluationTest < Minitest::Test
   end
 
   def test_depth_limit
-    found = shown(reader({ "Log" => chain(10) }, limits: { max_evaluation_depth: 10 }))
+    # A10 is 9 levels below A1.
+    found = shown(reader({ "Log" => chain(10) }, limits: { max_evaluation_depth: 9 }))
     assert_equal "10", found["A1"]
 
-    found = shown(reader({ "Log" => chain(10) }, limits: { max_evaluation_depth: 9 }))
-    assert_equal "(dependency)", found["A1"]
-    assert_includes found.values, "(limit)"
-    assert_equal "(limit)", found["A10"], "the tenth formula waiting is past the depth"
+    found = shown(reader({ "Log" => chain(10) }, limits: { max_evaluation_depth: 8 }))
+    assert_equal ["(dependency)"] * 9, found.values_at(*(1..9).map { "A#{_1}" }), "A9 needs A10, too deep below A1"
+    assert_equal "1", found["A10"], "evaluated when the rows reach it"
+  end
+
+  # Formulas on other sheets are found one round of passes per level.
+  def test_depth_across_sheets
+    sheets = { "Log" => row(1, cell("A1", "Week!A1+1")), "Week" => row(1, cell("A1", "Week!A2+1")) +
+               row(2, cell("A2", "Week!A3+1")) + row(3, cell("A3", value: 0)) }
+
+    assert_equal "3", shown(reader(sheets, limits: { max_evaluation_depth: 2 }))["A1"]
+    assert_equal "(dependency)", shown(reader(sheets, limits: { max_evaluation_depth: 1 }))["A1"]
   end
 
   def test_a_long_chain_without_limits
@@ -262,5 +271,92 @@ class EvaluationTest < Minitest::Test
 
     assert_equal "2001000", found["B1"]
     assert_includes found.values, "(limit)"
+  end
+
+  # Counts shared-string reads and rows parsed while counting is on, for
+  # the tests of passes below.
+  module Counting
+    def self.counts
+      Thread.current[:sheetkit_counts]
+    end
+
+    def self.during
+      Thread.current[:sheetkit_counts] = Hash.new(0)
+      yield
+      counts
+    ensure
+      Thread.current[:sheetkit_counts] = nil
+    end
+
+    module Strings
+      def read(...)
+        Counting.counts[:strings] += 1 if Counting.counts
+        super
+      end
+    end
+
+    module Rows
+      def finish_row
+        Counting.counts[:rows] += 1 if Counting.counts
+        super
+      end
+    end
+  end
+  SheetKit::Workbook::SharedStrings.singleton_class.prepend(Counting::Strings)
+  SheetKit::Workbook::Worksheet::RowsHandler.prepend(Counting::Rows)
+
+  # Review of PR #12, finding 1: the terms of formulas held are counted,
+  # so a shared formula copied down many rows cannot hold a tree per row
+  # without bound.
+  def test_terms_of_formulas_are_bounded
+    master = (1..300).map { |column| "#{SheetKit::Reference.column_name(column)}1" }.join("+")
+    rows = (1..2_000).map do |number|
+      extra = number == 1 ? %( t="shared" ref="A1:A2000" si="0") : %( t="shared" si="0")
+      row(number, cell("A#{number}", number == 1 ? master : nil, extra: extra))
+    end
+    started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    found = shown(reader({ "Log" => rows.join }, limits: { max_evaluation_terms: 10_000 }))
+
+    assert_operator Process.clock_gettime(Process::CLOCK_MONOTONIC) - started, :<, 2
+    assert_equal ["(limit)"], found.values.uniq
+    assert_equal "0", shown(reader({ "Log" => rows.first(10).join }, limits: { max_evaluation_terms: 10_000 }))["A10"]
+  end
+
+  # Finding 2: the shared strings are read once for all passes, a pass
+  # stops past the last row it needs, and the passes are bounded.
+  def test_shared_strings_are_read_once
+    sheets = { "Log" => row(1, (1..50).map { |n| cell("#{SheetKit::Reference.column_name(n - 1)}1", "S#{n}!A1") }.join) }
+    (1..50).each { |n| sheets["S#{n}"] = row(1, cell("A1", value: "0", type: "s")) }
+    counts = Counting.during { assert_equal ["Squat"], shown(reader(sheets, shared: ["Squat"])).values.uniq }
+
+    assert_equal 1, counts[:strings]
+  end
+
+  def test_a_pass_stops_past_the_rows_it_needs
+    filler = (2..2_000).map { |number| row(number, cell("A#{number}", value: number)) }.join
+    sheets = { "Log" => row(1, cell("A1", "Other!B1")), "Other" => row(1, cell("B1", value: 5)) + filler }
+    counts = Counting.during { assert_equal "5", shown(reader(sheets))["A1"] }
+
+    assert_operator counts[:rows], :<, 10, "Log twice and one row of Other, not 2,000"
+  end
+
+  def test_passes_are_bounded
+    sheets = { "Log" => row(1, cell("A1", "One!A1")), "One" => row(1, cell("A1", "Two!A1")),
+               "Two" => row(1, cell("A1", "Three!A1")), "Three" => row(1, cell("A1", value: 7)) }
+
+    assert_equal "7", shown(reader(sheets, limits: { max_evaluation_passes: 4 }))["A1"]
+    assert_equal "(limit)", shown(reader(sheets, limits: { max_evaluation_passes: 3 }))["A1"]
+  end
+
+  # Finding 3: sheets whose names match without regard to case each
+  # evaluate their own formulas, and a reference by that name is
+  # :unsupported.
+  def test_sheet_names_that_collide
+    sheets = { "Log" => row(1, cell("A1", value: 7) + cell("B1", "LOG!A1") + cell("C1", "1+1")),
+               "LOG" => row(1, cell("A1", value: 8) + cell("B1", "Log!A1") + cell("C1", "A1*2")) }
+
+    assert_equal %w[7 (unsupported) 2], shown(reader(sheets), 0).values_at("A1", "B1", "C1")
+    assert_equal %w[8 (unsupported) 16], shown(reader(sheets), 1).values_at("A1", "B1", "C1")
+    assert_equal "3", shown(reader({ "Log" => row(1, cell("A1", "'STRASSE'!A1")), "Straße" => row(1, cell("A1", value: 3)) }))["A1"]
   end
 end

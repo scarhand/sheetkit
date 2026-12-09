@@ -11,6 +11,10 @@ Zip.warn_invalid_date = false
 # give the same input, so a failure is reproduced with FUZZ_SEED.
 module Fuzzer
   LIMITS = SheetKit::Limits.new(max_seconds: 5)
+  # Small evaluation limits, so that their paths are fuzzed too.
+  SMALL = SheetKit::Limits.new(max_seconds: 5, max_evaluation_cells: 3, max_evaluation_terms: 8,
+                               max_evaluation_depth: 1, max_evaluation_passes: 2, max_evaluation_steps: 4,
+                               max_evaluated_formulas: 2)
   # Text that tends to matter to a parser.
   TOKENS = [
     "<", ">", "&", "&amp;", "&#0;", "&#xD800;", "\"", "'", "]]>", "<![CDATA[x]]>", "<!DOCTYPE x>", "<!ENTITY e \"e\">",
@@ -51,16 +55,18 @@ module Fuzzer
     end
   end
 
-  # Reads everything a caller can ask for, without and with formula
-  # evaluation. Returns :read, the SheetKit::Error class raised, or
-  # [LimitExceededError, limit]; anything else escapes.
+  # Reads everything a caller can ask for, without formula evaluation,
+  # with it, and with it under small evaluation limits. Returns :read, the
+  # SheetKit::Error class raised, or [LimitExceededError, limit]; anything
+  # else escapes.
   def exercise(bytes)
-    outcome = read_all(bytes, false)
-    outcome == :read ? read_all(bytes, true) : outcome
+    outcome = read_all(bytes, false, LIMITS)
+    outcome = read_all(bytes, true, LIMITS) if outcome == :read
+    outcome == :read ? read_all(bytes, true, SMALL) : outcome
   end
 
-  def read_all(bytes, evaluate)
-    reader = SheetKit::Reader.new(StringIO.new(bytes), limits: LIMITS, evaluate: evaluate)
+  def read_all(bytes, evaluate, limits)
+    reader = SheetKit::Reader.new(StringIO.new(bytes), limits: limits, evaluate: evaluate)
     reader.format
     reader.sheets.each do |sheet|
       reader.each_row(sheet) do |row|
@@ -146,6 +152,12 @@ module Fuzzer
         %(<row r="1"><c r="A1"><v>2</v></c><c r="B1" s="1"><f>A1+46000</f></c><c r="C1"><f>SUM(A:A,Notes!A1)/A2</f></c></row>) +
         %(<row r="2"><c r="A2"><f t="shared" ref="A2:A3" si="0">IF(A1&gt;1,ROUND(A1/3,2),"x")</f></c><c r="B2"><f>B2+C1</f></c></row>) +
         %(<row r="3"><c r="A3"><f t="shared" si="0"/></c><c r="B3"><f>MAX(A1:B2)&lt;=COUNT(1:2)</f></c></row>),
+        second: true
+      ),
+      "shared across sheets" => workbook_parts(
+        %(<row r="1"><c r="A1"><f t="shared" ref="A1:A3" si="0">Notes!A1*2+B1</f></c><c r="B1"><v>1</v></c></row>) +
+        %(<row r="2"><c r="A2"><f t="shared" si="0"/></c><c r="B2"><f t="shared" ref="B2:B3" si="1">SUM(A$1:A1)</f></c></row>) +
+        %(<row r="3"><c r="A3"><f t="shared" si="0"/></c><c r="B3"><f t="shared" si="1"/></c></row>),
         second: true
       ),
       "csv" => "Date,Exercise,Kg\r\n2026-11-16,\"Back squat, high bar\",100\r\n2026-11-17,Bench,57.5\r\n".b,

@@ -61,7 +61,7 @@ Only `SUM`, `AVERAGE`, `MIN`, `MAX`, `COUNT`, `ROUND` and `IF`, the arithmetic a
 
 ## Speed
 
-`rake bench` reads a synthetic workout log of 100,000 rows of 6 cells (shared strings, dates, numbers, split times and formulas). On a laptop with Ruby 4.0, reading every row of the `.xlsx` takes about 3 times as long as a bare Nokogiri SAX pass over the same sheet, or about 2 times with YJIT (10 to 11 s, or about 8 s); the same rows as CSV take 2 to 4 s. Rows are streamed, so memory stays flat whatever the sheet's length. With `evaluate: true` and every formula saved without its result, the sheet takes about 4 times as long as a plain read, since it is read three times: for its formulas, for the cells they refer to, and for its rows. A sheet whose formulas all have saved results costs one extra pass.
+`rake bench` reads a synthetic workout log of 100,000 rows of 6 cells (shared strings, dates, numbers, split times and formulas). On a laptop with Ruby 4.0, reading every row of the `.xlsx` takes about 3 times as long as a bare Nokogiri SAX pass over the same sheet, or about 2 times with YJIT (10 to 11 s, or about 8 s); the same rows as CSV take 2 to 4 s. Rows are streamed, so memory stays flat whatever the sheet's length. With `evaluate: true` and every formula saved without its result, the sheet takes about 4 times as long as a plain read, since it is read at least three times: for its formulas, for the cells they refer to (once more for each level of formulas on other sheets), and for its rows. A sheet whose formulas all have saved results costs one extra pass. The evaluation limits bound what is held and how many passes are made; on untrusted files, also set `max_seconds`, the one bound on the time of all passes together.
 
 ## Development
 

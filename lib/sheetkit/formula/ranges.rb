@@ -17,6 +17,11 @@ module SheetKit
         @tree = Array.new(LAST_COLUMN + 3, 0)
       end
 
+      # The last row any range reaches.
+      def last_row
+        @ends.last&.[](1) || 0
+      end
+
       # Moves to row number, which must be above the row before; whether
       # any range covers part of it.
       def row(number)

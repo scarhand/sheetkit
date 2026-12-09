@@ -146,6 +146,17 @@ module SheetKit
       negative ? -value : value
     end
 
+    # The number of terms in a tree: references, numbers, strings,
+    # booleans, errors, empty arguments, operators and calls.
+    def size(tree)
+      case tree
+      when Unary then 1 + size(tree.operand)
+      when Binary then 1 + size(tree.left) + size(tree.right)
+      when Call then tree.args.sum(1) { |arg| size(arg) }
+      else 1
+      end
+    end
+
     def move_corner(corner, rows, columns)
       row = corner.row
       row += rows if row && !corner.row_absolute
