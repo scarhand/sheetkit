@@ -44,8 +44,9 @@ module SheetKit
   #                             evaluated, and so rounds of passes.
   # - max_evaluation_passes:    passes over sheets to find references, for
   #                             one each_row.
-  # - max_evaluation_steps:     values read while evaluating, each cell of a
-  #                             range every time a formula reads it.
+  # - max_evaluation_steps:     values read while evaluating: each cell of a
+  #                             range when it is first read whole, then one
+  #                             step each time it is used again.
   # - max_evaluated_formulas:   formulas evaluated, dependencies included.
   #
   # max_seconds is the one bound on the time of all passes together: set

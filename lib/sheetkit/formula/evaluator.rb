@@ -74,6 +74,8 @@ module SheetKit
         @max_steps = max_steps
         @max_formulas = max_formulas
         @results = {}
+        # What each range read whole holds, by sheet and corners.
+        @scans = {}
         @started = {}
         @steps = 0
         @stopped = false
@@ -374,23 +376,129 @@ module SheetKit
 
       LARGEST = Rational(Float::MAX)
 
-      def aggregate(name, args)
-        numbers = []
-        args.each do |arg|
-          error = arg.is_a?(Reference) ? collect_range(name, arg, numbers) : collect_value(name, arg, numbers)
-          return error if error
+      # Numbers an aggregate has taken, one at a time.
+      class Total
+        attr_reader :sum, :count, :min, :max
+
+        def initialize
+          @sum = 0.0
+          @count = 0
         end
-        reduce(name, numbers)
+
+        # Left to right, one addition at a time, as Excel adds: Array#sum
+        # compensates for rounding, which Excel does not.
+        def add(number)
+          @sum += number
+          @count += 1
+          @min = number if @min.nil? || number < @min
+          @max = number if @max.nil? || number > @max
+        end
+
+        # Takes the numbers of a range summed on their own. Their sum is
+        # exact only on an empty total: 0.0 + s is s.
+        def merge(other)
+          @sum = @count.zero? ? other.sum : @sum + other.sum
+          @count += other.count
+          @min = other.min if other.min && (@min.nil? || other.min < @min)
+          @max = other.max if other.max && (@max.nil? || other.max > @max)
+        end
       end
 
-      # Numbers of the stored cells in a range; text, booleans and empty
-      # cells are skipped. The first error is returned, except by COUNT.
-      # Every formula in the range without a result is asked for at once,
-      # so the formula starts again only once.
-      def collect_range(name, reference, numbers)
+      # A range read whole: the Total of its numbers, its first error and
+      # the first reason it cannot be read (:unsupported, :dependency),
+      # each with its place in the range.
+      Scan = Struct.new(:total, :error, :error_at, :stop, :stop_at)
+      private_constant :Total, :Scan
+
+      def aggregate(name, args)
+        total = Total.new
+        args.each do |arg|
+          error = arg.is_a?(Reference) ? collect_range(name, arg, total) : collect_value(name, arg, total)
+          return error if error
+        end
+        reduce(name, total)
+      end
+
+      # The numbers of the stored cells in a range; text, booleans and
+      # empty cells are skipped. The first error is returned, except by
+      # COUNT. Once every cell in a range has its value, the range cannot
+      # change, so what it holds is kept and read again in one step.
+      def collect_range(name, reference, total)
         sheet = sheet_of(reference)
         first = [reference.first.row, reference.first.column]
         last = [reference.last.row, reference.last.column]
+        # SUM and AVERAGE add their numbers one at a time, so a kept sum
+        # serves only a total that is still empty.
+        return walk(name, sheet, first, last, total) if total.count.positive? && SUMS.include?(name)
+
+        key = [sheet, *first, *last]
+        scan = @scans[key]
+        if scan
+          step
+        else
+          scan = @scans[key] = scan(sheet, first, last)
+        end
+        apply(name, scan, total)
+      end
+
+      SUMS = %w[SUM AVERAGE].freeze
+
+      def apply(name, scan, total)
+        if name != "COUNT" && scan.error && (scan.stop.nil? || scan.error_at < scan.stop_at)
+          return scan.error
+        end
+        raise Stop, scan.stop if scan.stop
+
+        total.merge(scan.total)
+        nil
+      end
+
+      # Reads a range whole. Every formula in it without a result is asked
+      # for at once, so the formula starts again only once.
+      def scan(sheet, first, last)
+        scan = Scan.new(Total.new)
+        missing = nil
+        place = 0
+        @store.each_in(sheet, first, last, @idle) do |row, column, stored|
+          step
+          place += 1
+          cell = [sheet, row, column]
+          if stored.is_a?(Store::Pending)
+            result = @results[cell]
+            if result.nil?
+              (missing ||= []) << cell
+              next
+            end
+            stored = result.reason ? stop(scan, :dependency, place) : result.value
+          end
+          next if missing
+
+          case stored
+          when Float then scan.total.add(stored)
+          when ErrorValue
+            unless scan.error
+              scan.error = stored
+              scan.error_at = place
+            end
+          when Store::UNSUPPORTED then stop(scan, :unsupported, place)
+          end
+        end
+        raise Need, missing if missing
+
+        scan
+      end
+
+      def stop(scan, reason, place)
+        unless scan.stop
+          scan.stop = reason
+          scan.stop_at = place
+        end
+        nil
+      end
+
+      # The numbers of a range added one at a time to a total that already
+      # holds some, as before a range is kept.
+      def walk(name, sheet, first, last, total)
         missing = nil
         @store.each_in(sheet, first, last, @idle) do |row, column, stored|
           step
@@ -403,7 +511,7 @@ module SheetKit
 
           value = stored(stored, cell)
           case value
-          when Float then numbers << value
+          when Float then total.add(value)
           when ErrorValue then return value unless name == "COUNT"
           end
         end
@@ -414,31 +522,25 @@ module SheetKit
 
       # A value given directly: numbers, booleans and plain numeric text
       # count.
-      def collect_value(name, arg, numbers)
+      def collect_value(name, arg, total)
         unsupported if arg.is_a?(Missing)
         value = value(arg)
         case value
         when ErrorValue then return value unless name == "COUNT"
-        when Float then numbers << value
-        when true, false then numbers << (value ? 1.0 : 0.0)
-        when String then numbers << (text_number(value) || unsupported)
+        when Float then total.add(value)
+        when true, false then total.add(value ? 1.0 : 0.0)
+        when String then total.add(text_number(value) || unsupported)
         end
         nil
       end
 
-      # Left to right, one addition at a time, as Excel adds: Array#sum
-      # compensates for rounding, which Excel does not.
-      def sum(numbers)
-        numbers.inject(0.0) { |total, number| total + number }
-      end
-
-      def reduce(name, numbers)
+      def reduce(name, total)
         case name
-        when "SUM" then finite(sum(numbers))
-        when "AVERAGE" then numbers.empty? ? DIV0 : finite(sum(numbers) / numbers.size)
-        when "MIN" then numbers.min || 0.0
-        when "MAX" then numbers.max || 0.0
-        else numbers.size.to_f
+        when "SUM" then finite(total.sum)
+        when "AVERAGE" then total.count.zero? ? DIV0 : finite(total.sum / total.count)
+        when "MIN" then total.min || 0.0
+        when "MAX" then total.max || 0.0
+        else total.count.to_f
         end
       end
     end
